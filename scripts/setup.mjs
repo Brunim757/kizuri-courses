@@ -170,8 +170,7 @@ async function main() {
   console.log('# Categorias');
   const cInfo = await mkCat('📖 Servidor', 0);
   const cCatalog = await mkCat('🎓 Catálogo de Cursos', 1);
-  const cLivres = await mkCat('📚 Cursos Livres', 2);
-  const cCommunity = await mkCat('💬 Comunidade', 3);
+  const cCommunity = await mkCat('💬 Comunidade', 2);
   await sleep(300);
 
   console.log('# Servidor');
@@ -180,21 +179,18 @@ async function main() {
 
   console.log('# Catálogo (fóruns por área)');
   const forums = {};
-  async function mkForums(list, parent, tags) {
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i];
-      const ch = await mkCh(`${a.emoji}・${a.slug}`, parent.id, T.FORUM, staff?.id ? [OW_FORUM, staffOverwrite(staff.id)] : OW_FORUM, {
-        topic: `${a.label} — cada curso é um post com a apostila em PDF.`,
-        available_tags: tags,
-        default_reaction_emoji: { emoji_name: '⭐' },
-        position: i,
-      });
-      forums[a.key] = ch?.id;
-      await sleep(320);
-    }
+  for (let i = 0; i < AREAS.length; i++) {
+    const a = AREAS[i];
+    const tags = a.group === 'livres' ? TAGS_LIVRES : TAGS;
+    const ch = await mkCh(`${a.emoji}・${a.slug}`, cCatalog.id, T.FORUM, staff?.id ? [OW_FORUM, staffOverwrite(staff.id)] : OW_FORUM, {
+      topic: `${a.label} — cada curso é um post com a apostila em PDF.`,
+      available_tags: tags,
+      default_reaction_emoji: { emoji_name: '⭐' },
+      position: i,
+    });
+    forums[a.key] = ch?.id;
+    await sleep(320);
   }
-  await mkForums(AREAS.filter((a) => a.group !== 'livres'), cCatalog, TAGS);
-  await mkForums(AREAS.filter((a) => a.group === 'livres'), cLivres, TAGS_LIVRES);
 
   console.log('# Comunidade');
   const buscar = await mkCh('🔎・buscar', cCommunity.id, T.TEXT, OW_CHAT, { topic: 'Use o comando /curso para abrir um curso' });
@@ -209,7 +205,7 @@ async function main() {
     description: [
       'Uma biblioteca de **cursos gratuitos** da Escola Virtual de Governo (ENAP) e do **GINEAD**, organizada por área.',
       '',
-      '**Para estudar:** abra a área que quiser no **🎓 Catálogo de Cursos** (ENAP) ou no **📚 Cursos Livres** (GINEAD). Dentro do post está a **apostila em PDF** para baixar.',
+      '**Para estudar:** abra a área que quiser no **🎓 Catálogo de Cursos**. Dentro do post está a **apostila em PDF** para baixar.',
       '',
       '**Para achar:** use `/curso` com o nome ou o tema do curso — ele te leva direto ao post.',
       '',
@@ -246,7 +242,7 @@ async function main() {
 
   fs.writeFileSync('server-state.json', JSON.stringify({
     guild: G,
-    categories: { info: cInfo?.id, catalog: cCatalog?.id, community: cCommunity?.id, livres: cLivres?.id },
+    categories: { info: cInfo?.id, catalog: cCatalog?.id, community: cCommunity?.id },
     channels: { guia: guia?.id, buscar: buscar?.id, papo: papo?.id, pedidos: pedidos?.id },
     roles: { staff: staff?.id },
     forums,

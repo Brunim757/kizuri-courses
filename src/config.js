@@ -35,7 +35,7 @@ export const AREAS = [
   { key: 'direitos', label: 'Direitos Humanos & Cidadania', slug: 'direitos-humanos-e-cidadania', emoji: '🤝' },
   { key: 'comunicacao', label: 'Comunicação', slug: 'comunicacao', emoji: '📣' },
 
-  // Cursos livres / profissionalizantes (GINEAD) — grupo próprio no servidor.
+  // Áreas profissionalizantes (GINEAD) — entram no mesmo Catálogo de Cursos.
   { key: 'administracao', label: 'Administração & Negócios', slug: 'administracao-e-negocios', emoji: '💼', group: 'livres' },
   { key: 'informatica', label: 'Informática & Programação', slug: 'informatica-e-programacao', emoji: '💻', group: 'livres' },
   { key: 'idiomas', label: 'Idiomas', slug: 'idiomas', emoji: '🗣️', group: 'livres' },

@@ -17,8 +17,6 @@ Biblioteca de **cursos gratuitos** no Discord, com duas fontes: **Escola Virtual
    🌱 sustentabilidade-e-infraestrutura 🛡️ seguranca-e-defesa
    ❤️ saude-e-assistencia-social        📚 educacao
    🤝 direitos-humanos-e-cidadania      📣 comunicacao
-
-📚 Cursos Livres             (GINEAD — um fórum por área)
    💼 administracao-e-negocios          💻 informatica-e-programacao
    🗣️ idiomas                           🎨 design-e-criatividade
    🍳 gastronomia                       🔧 eletrica-e-mecanica
@@ -29,7 +27,7 @@ Biblioteca de **cursos gratuitos** no Discord, com duas fontes: **Escola Virtual
    🔎・buscar · 💬・papo · 💡・pedidos
 ```
 
-São **757 cursos da ENAP + 308 do GINEAD** — **sem categoria "Outros"**: toda temática tem um lugar certo. Os 128 "Eixos" da ENAP (módulos de programa sem material próprio) ficam de fora.
+São **757 cursos da ENAP + 308 do GINEAD** nas mesmas **26 áreas** — **sem categoria "Outros"**: toda temática tem um lugar certo. Os 128 "Eixos" da ENAP (módulos de programa sem material próprio) ficam de fora.
 
 ## 🤖 O que o bot faz (só isso)
 
@@ -126,7 +124,7 @@ src/
   index.js            bot: sobe os comandos; publica só se AUTO_PUBLISH=1
 scripts/
   setup.mjs           (re)cria o servidor inteiro
-  add-forums.mjs      cria só as áreas que faltam (não apaga nada)
+  add-forums.mjs      garante as áreas no Catálogo (não apaga nada)
   publish-all.mjs     publica em lote, retomável, por fonte
 ```
 

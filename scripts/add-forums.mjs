@@ -1,7 +1,7 @@
 // ============================================================
-//  Cria SÓ as áreas que faltam no servidor (não apaga nada).
-//  Usado para acrescentar as áreas novas do GINEAD sem rodar o
-//  setup completo (que limpa o servidor).
+//  Garante que todas as áreas existam no Catálogo de Cursos.
+//  Cria só o que falta e move áreas que estiverem fora do lugar;
+//  não apaga nenhum canal nem post.
 //
 //  Rode:  node scripts/add-forums.mjs
 // ============================================================
@@ -23,7 +23,8 @@ const staffOverwrite = (id) => ({
   allow: bits(P.VIEW, P.READ, P.SEND_IN_THREADS, P.EMBED, P.ATTACH, P.MANAGE_THREADS),
   deny: bits(P.SEND, P.CREATE_PUBLIC_THREADS),
 });
-const TAGS = ['Gratuito', 'Certificado', 'GINEAD'].map((name) => ({ name }));
+const TAGS_ENAP = ['Gratuito', 'Certificado', 'ENAP'].map((name) => ({ name }));
+const TAGS_GINEAD = ['Gratuito', 'Certificado', 'GINEAD'].map((name) => ({ name }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function api(method, path, body) {
@@ -55,25 +56,20 @@ function saveState(state) {
 const GUIDE_TEXT = [
   'Uma biblioteca de **cursos gratuitos** da Escola Virtual de Governo (ENAP) e do **GINEAD**, organizada por área.',
   '',
-  '**Para estudar:** abra a área que quiser no **🎓 Catálogo de Cursos** (ENAP) ou no **📚 Cursos Livres** (GINEAD). Dentro do post está a **apostila em PDF** para baixar.',
+  '**Para estudar:** abra a área que quiser no **🎓 Catálogo de Cursos**. Dentro do post está a **apostila em PDF** para baixar.',
   '',
   '**Para achar:** use `/curso` com o nome ou o tema do curso — ele te leva direto ao post.',
   '',
   '**Regras:** respeito acima de tudo. O Catálogo é a biblioteca; conversa é no **#・papo** e sugestões no **#・pedidos**. Sem pirataria, spam ou autopromoção.',
 ].join('\n');
 
-async function ensureCategory(state) {
+async function catalogCategory(state) {
   const chs = (await api('GET', `/guilds/${G}/channels`)).body || [];
-  const found = chs.find((c) => c.type === T.CATEGORY && c.name.includes('Cursos Livres'));
-  if (found) {
-    state.categories = { ...(state.categories || {}), livres: found.id };
-    return found.id;
-  }
-  const r = await api('POST', `/guilds/${G}/channels`, { name: '📚 Cursos Livres', type: T.CATEGORY, position: 2 });
-  if (!r.ok) throw new Error(`categoria: ${r.error}`);
-  state.categories = { ...(state.categories || {}), livres: r.body.id };
-  console.log('  + categoria 📚 Cursos Livres');
-  return r.body.id;
+  const id = state.categories?.catalog;
+  const found = chs.find((c) => c.type === T.CATEGORY && (c.id === id || c.name.includes('Catálogo de Cursos')));
+  if (!found) throw new Error('categoria 🎓 Catálogo de Cursos não encontrada');
+  state.categories = { ...(state.categories || {}), catalog: found.id };
+  return found.id;
 }
 
 async function ensureGuide(state) {
@@ -101,8 +97,8 @@ async function main() {
   const staffId = state.roles?.staff;
   if (!staffId) console.log('  ! cargo Staff não está no server-state; os fóruns ficam sem o overwrite dele');
 
-  const catId = await ensureCategory(state);
-  const areas = AREAS.filter((a) => a.group === 'livres');
+  const catId = await catalogCategory(state);
+  const areas = AREAS;
   let created = 0, kept = 0;
 
   for (let i = 0; i < areas.length; i++) {
@@ -111,6 +107,12 @@ async function main() {
     if (existing) {
       const ch = await api('GET', `/channels/${existing}`);
       if (ch.ok) {
+        // Área existe: garante que está dentro do Catálogo de Cursos.
+        if (ch.body.parent_id !== catId) {
+          const mv = await api('PATCH', `/channels/${existing}`, { parent_id: catId, position: i });
+          if (mv.ok) console.log(`  → ${a.emoji}・${a.slug} movido para o Catálogo`);
+          else console.log(`  ! ${a.label}: ${mv.error}`);
+        }
         kept++;
         if (staffId) {
           const ow = staffOverwrite(staffId);
@@ -126,7 +128,7 @@ async function main() {
       parent_id: catId,
       permission_overwrites: overwrites,
       topic: `${a.label} — cada curso é um post com a apostila em PDF.`,
-      available_tags: TAGS,
+      available_tags: a.group === 'livres' ? TAGS_GINEAD : TAGS_ENAP,
       default_reaction_emoji: { emoji_name: '⭐' },
       position: i,
     });
