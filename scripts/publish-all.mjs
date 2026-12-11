@@ -15,6 +15,7 @@ const args = process.argv.slice(2);
 const limit = Number(args.find((a) => /^\d+$/.test(a))) || Infinity;
 const minutes = Number((args.find((a) => a.startsWith('--minutes=')) || '').split('=')[1]) || 0;
 const match = (args.find((a) => a.startsWith('--match=')) || '').slice('--match='.length);
+const source = (args.find((a) => a.startsWith('--fonte=')) || '').slice('--fonte='.length);
 const deadline = minutes ? Date.now() + minutes * 60_000 : Infinity;
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -24,7 +25,7 @@ client.once(Events.ClientReady, async () => {
   try {
     await refreshCatalog();
     await syncPublishedFromDiscord(client);
-    const r = await publishPending(client, { limit, deadline, match });
+    const r = await publishPending(client, { limit, deadline, match, source });
     log(`fim: ${r.published} publicados · ${r.remaining} restantes${r.timeUp ? ' · tempo esgotado' : ''}`);
   } catch (e) {
     err(e.message);

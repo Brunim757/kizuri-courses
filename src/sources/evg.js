@@ -148,6 +148,7 @@ export async function listEnrolled({ includeEixos = false } = {}) {
       slug: x.tx_slug || '',
       url: x.tx_slug ? `https://www.escolavirtual.gov.br/curso/${x.tx_slug}` : '',
       provider: 'Escola Virtual de Governo (ENAP)',
+      source: 'evg',
     });
   }
   return out;

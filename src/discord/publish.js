@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveForumIds, areaByKey } from '../config.js';
 import { coursePdfs, listEnrolled } from '../sources/evg.js';
+import { coursePdfs as gineadCoursePdfs, listCourses as listGineadCourses } from '../sources/ginead.js';
 import { pending, get, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
 import { sleep } from '../util.js';
 import { log, warn } from '../logger.js';
@@ -161,15 +162,28 @@ class Sender {
 
 function postContent(course) {
   const area = areaByKey(course.area);
-  const head = `# ${course.title}\n> ${course.provider}${course.duration ? ` · ${course.duration}` : ''} · Certificado · ${area.label}`;
+  const cert = course.source === 'ginead' ? 'Certificado opcional' : 'Certificado';
+  const head = `# ${course.title}\n> ${course.provider}${course.duration ? ` · ${course.duration}` : ''} · ${cert} · ${area.label}`;
   const desc = (course.description || '').trim();
   const foot = '📄 A apostila está nos anexos abaixo.';
   return [head, '', desc.slice(0, 1200), '', foot].join('\n').slice(0, 2000);
 }
 
 export async function publishCourse(client, course) {
-  // Baixa os PDFs ANTES de criar o post: se o Moodle falhar, não fica post vazio.
-  const { pdfs } = await coursePdfs(course.oferta);
+  // Baixa os PDFs ANTES de criar o post: se a fonte falhar, não fica post vazio.
+  let pdfs;
+  if (course.source === 'ginead') {
+    const r = await gineadCoursePdfs(course);
+    pdfs = r.pdfs;
+    // guarda duração/descrição da página pública para o post e para a busca
+    if (r.duration || r.description) {
+      course.duration = course.duration || r.duration;
+      course.description = course.description || r.description;
+      upsertCourses([{ id: course.id, duration: course.duration, description: course.description }]);
+    }
+  } else {
+    ({ pdfs } = await coursePdfs(course.oferta));
+  }
   if (!pdfs.length) return null; // curso sem PDF não vira post
 
   // Prepara TODOS os anexos antes de criar o post (se algum falhar, nem posta).
@@ -228,11 +242,17 @@ export async function publishCourse(client, course) {
 // ---------- catálogo + fila ----------
 
 export async function refreshCatalog() {
-  const list = await listEnrolled();
-  const added = upsertCourses(list);
-  const pruned = pruneMissing(list.map((c) => c.id));
-  log(`catálogo: ${list.length} cursos (${added} novos${pruned ? `, ${pruned} removidos` : ''})`);
-  return { total: list.length, added, pruned };
+  const [evg, ginead] = await Promise.all([
+    listEnrolled().catch((e) => { warn('catálogo EVG:', e.message); return []; }),
+    listGineadCourses().catch((e) => { warn('catálogo GINEAD:', e.message); return []; }),
+  ]);
+  const added = upsertCourses([...evg, ...ginead]);
+  // Só remove o que sumiu quando a fonte respondeu de verdade.
+  const prunedEvg = evg.length ? pruneMissing(evg.map((c) => c.id), 'evg') : 0;
+  const prunedGinead = ginead.length ? pruneMissing(ginead.map((c) => c.id), 'ginead') : 0;
+  const pruned = prunedEvg + prunedGinead;
+  log(`catálogo: ${evg.length} EVG + ${ginead.length} GINEAD (${added} novos${pruned ? `, ${pruned} removidos` : ''})`);
+  return { total: evg.length + ginead.length, evg: evg.length, ginead: ginead.length, added, pruned };
 }
 
 let running = false;
@@ -246,15 +266,22 @@ export async function syncPublishedFromDiscord(client) {
     if (!forum) continue;
     const names = new Map();
     const active = await forum.threads.fetchActive().catch(() => null);
-    for (const t of active?.threads?.values() || []) names.set(t.name, t.id);
+    for (const t of active?.threads?.values() || []) names.set(t.name, t);
     const archived = await forum.threads.fetchArchived({ limit: 100 }).catch(() => null);
-    for (const t of archived?.threads?.values() || []) if (!names.has(t.name)) names.set(t.name, t.id);
+    for (const t of archived?.threads?.values() || []) if (!names.has(t.name)) names.set(t.name, t);
 
     for (const c of byArea(area)) {
       if (c.thread) continue;
       const key = c.title.replace(/[\n\r]/g, ' ').slice(0, 100) || 'Curso';
-      const id = names.get(key);
-      if (id) { markPublished(c.id, { forum: forumId, thread: id, pages: c.pages || 0 }); found++; }
+      const t = names.get(key);
+      if (!t) continue;
+      // Confere a fonte no post: EVG e GINEAD podem ter curso com o mesmo título.
+      const msg = await t.fetchStarterMessage().catch(() => null);
+      const content = msg?.content || '';
+      const marker = (c.source || 'evg') === 'ginead' ? 'GINEAD' : 'Escola Virtual de Governo';
+      if (!content.includes(marker)) continue;
+      markPublished(c.id, { forum: forumId, thread: t.id, pages: c.pages || 0 });
+      found++;
     }
   }
   if (found) log(`catálogo: ${found} post(s) que já existiam foram reconhecidos`);
@@ -262,7 +289,7 @@ export async function syncPublishedFromDiscord(client) {
 }
 
 /** Publica os cursos que ainda não têm post. Retomável. */
-export async function publishPending(client, { limit = Infinity, watch = false, deadline = Infinity, match = '' } = {}) {
+export async function publishPending(client, { limit = Infinity, watch = false, deadline = Infinity, match = '', source = '' } = {}) {
   if (running) return { published: 0, remaining: pending().length, busy: true };
   running = true;
   const needle = String(match || '').toLowerCase();
@@ -271,6 +298,7 @@ export async function publishPending(client, { limit = Infinity, watch = false, 
     for (;;) {
       const list = pending()
         .filter((c) => (c.tries || 0) < 3)
+        .filter((c) => !source || (c.source || 'evg') === source)
         .filter((c) => !needle || (c.title || '').toLowerCase().includes(needle));
       if (!list.length) break;
       let ok = 0;

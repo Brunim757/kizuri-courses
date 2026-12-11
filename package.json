@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Bot que publica as apostilas (PDF) da Escola Virtual de Governo no Discord, página por página.",
+  "description": "Bot que publica as apostilas (PDF) da Escola Virtual de Governo (ENAP) e do GINEAD no Discord.",
   "engines": {
     "node": ">=20"
   },

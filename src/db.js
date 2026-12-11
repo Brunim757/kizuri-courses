@@ -36,7 +36,7 @@ function touch() {
 }
 
 // Campos de metadado (atualizáveis) — os de status abaixo nunca são sobrescritos.
-const META = ['oferta', 'curso', 'title', 'area', 'tematica', 'duration', 'slug', 'url', 'provider'];
+const META = ['oferta', 'curso', 'title', 'area', 'tematica', 'duration', 'description', 'slug', 'url', 'provider', 'source', 'categoria'];
 
 export function upsertCourses(list = []) {
   let added = 0;
@@ -100,12 +100,14 @@ export function removeWhere(predicate) {
   return n;
 }
 
-/** Tira do catálogo o que sumiu da EVG — mas nunca apaga curso já publicado. */
-export function pruneMissing(ids) {
+/** Tira do catálogo o que sumiu da fonte — mas nunca apaga curso já publicado.
+ *  Se `source` for informado, mexe só nos cursos daquela fonte. */
+export function pruneMissing(ids, source = null) {
   const keep = new Set(ids);
   let n = 0;
   for (const id of Object.keys(state.courses)) {
     const c = state.courses[id];
+    if (source && (c.source || 'evg') !== source) continue;
     if (!keep.has(id) && !c.thread) { delete state.courses[id]; n++; }
   }
   if (n) touch();

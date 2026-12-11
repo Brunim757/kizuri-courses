@@ -34,6 +34,18 @@ export const AREAS = [
   { key: 'educacao', label: 'Educação', slug: 'educacao', emoji: '📚' },
   { key: 'direitos', label: 'Direitos Humanos & Cidadania', slug: 'direitos-humanos-e-cidadania', emoji: '🤝' },
   { key: 'comunicacao', label: 'Comunicação', slug: 'comunicacao', emoji: '📣' },
+
+  // Cursos livres / profissionalizantes (GINEAD) — grupo próprio no servidor.
+  { key: 'administracao', label: 'Administração & Negócios', slug: 'administracao-e-negocios', emoji: '💼', group: 'livres' },
+  { key: 'informatica', label: 'Informática & Programação', slug: 'informatica-e-programacao', emoji: '💻', group: 'livres' },
+  { key: 'idiomas', label: 'Idiomas', slug: 'idiomas', emoji: '🗣️', group: 'livres' },
+  { key: 'design', label: 'Design & Criatividade', slug: 'design-e-criatividade', emoji: '🎨', group: 'livres' },
+  { key: 'gastronomia', label: 'Gastronomia', slug: 'gastronomia', emoji: '🍳', group: 'livres' },
+  { key: 'eletrica', label: 'Elétrica & Mecânica', slug: 'eletrica-e-mecanica', emoji: '🔧', group: 'livres' },
+  { key: 'construcao', label: 'Construção Civil', slug: 'construcao-civil', emoji: '🏗️', group: 'livres' },
+  { key: 'seguranca-trabalho', label: 'Segurança do Trabalho', slug: 'seguranca-do-trabalho', emoji: '🦺', group: 'livres' },
+  { key: 'turismo', label: 'Turismo & Hotelaria', slug: 'turismo-e-hotelaria', emoji: '🛎️', group: 'livres' },
+  { key: 'profissoes', label: 'Profissões & Serviços', slug: 'profissoes-e-servicos', emoji: '🧰', group: 'livres' },
 ];
 
 const AREA_BY_KEY = new Map(AREAS.map((a) => [a.key, a]));
@@ -114,6 +126,44 @@ export function areaFor(tematica = '', title = '') {
   const hay = `${tematica} ${title}`;
   for (const [re, key] of RULES) if (re.test(hay)) return key;
   return 'gestao'; // nunca "outros"
+}
+
+// ============================================================
+//  GINEAD — categorias do site -> áreas do servidor.
+//  Não força curso em área errada: cada categoria tem a sua.
+//  "outras-areas" é resolvida curso a curso (nunca vira "Outros").
+// ============================================================
+const GINEAD_CATEGORY_AREA = {
+  'administracao': 'administracao',
+  'comunicacao-e-marketing': 'comunicacao',
+  'construcao-civil': 'construcao',
+  'contabilidade-e-economia': 'financas',
+  'design': 'design',
+  'direito': 'direito',
+  'educacao': 'educacao',
+  'eletricidade-e-eletronica': 'eletrica',
+  'gastronomia': 'gastronomia',
+  'idiomas': 'idiomas',
+  'inclusao-social': 'direitos',
+  'informatica': 'informatica',
+  'mecanica-e-industria': 'eletrica',
+  'meio-ambiente': 'sustentabilidade',
+  'profissoes': 'profissoes',
+  'recursos-humanos': 'pessoas',
+  'saude-e-bem-estar': 'saude',
+  'seguranca-no-trabalho': 'seguranca-trabalho',
+  'turismo-e-hotelaria': 'turismo',
+};
+
+const GINEAD_OTHERS = {
+  'curso-basico-de-desenho-e-pintura-gratis': 'design',
+  'curso-cftv': 'eletrica',
+  'curso-online-gratis-adestramento-de-caes': 'profissoes',
+};
+
+export function areaForGinead(slug = '', category = '') {
+  if (category === 'outras-areas') return GINEAD_OTHERS[slug] || 'profissoes';
+  return GINEAD_CATEGORY_AREA[category] || 'profissoes';
 }
 
 export function loadServerState() {

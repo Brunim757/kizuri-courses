@@ -12,8 +12,9 @@ on:
       filtro:
         description: 'Publicar só cursos que contenham este texto (vazio = todos)'
         default: ''
-  schedule:
-    - cron: '0 */6 * * *'
+      fonte:
+        description: 'Fonte: todas, evg ou ginead'
+        default: 'todas'
 
 concurrency:
   group: publicar
@@ -56,15 +57,18 @@ jobs:
           MIN: ${{ inputs.minutos || '240' }}
           LIM: ${{ inputs.limite || '0' }}
           FILTRO: ${{ inputs.filtro || '' }}
+          FONTE: ${{ inputs.fonte || 'todas' }}
         run: |
           LIM_ARG=""
           if [ "$LIM" != "0" ]; then LIM_ARG="$LIM"; fi
+          FONTE_ARG=""
+          if [ "$FONTE" != "todas" ]; then FONTE_ARG="--fonte=$FONTE"; fi
           if [ -n "$FILTRO" ]; then
-            echo "rodando: minutos=$MIN limite=$LIM filtro=$FILTRO"
-            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG --match="$FILTRO"
+            echo "rodando: minutos=$MIN limite=$LIM filtro=$FILTRO fonte=$FONTE"
+            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG --match="$FILTRO" $FONTE_ARG
           else
-            echo "rodando: minutos=$MIN limite=$LIM"
-            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG
+            echo "rodando: minutos=$MIN limite=$LIM fonte=$FONTE"
+            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG $FONTE_ARG
           fi
 
       - name: Guardar catalog.json (download)
