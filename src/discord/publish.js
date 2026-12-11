@@ -1,0 +1,252 @@
+// ============================================================
+//  Publicação. Cada curso vira UM post no fórum da sua área:
+//   - mensagem inicial: título, área, carga horária e resumo
+//   - os PDFs da apostila logo abaixo, um a um
+//
+//  Regra dos PDFs: manda cada PDF INTEIRO. Só se algum passar do
+//  limite do Discord (~10 MB) ele é dividido em partes, e essas
+//  partes ganham "parte 1 / parte 2 / ..." na frente do nome.
+//  Nada de PDF é guardado no host: baixa, envia e descarta.
+// ============================================================
+import { AttachmentBuilder, ChannelType } from 'discord.js';
+import { PDFDocument } from 'pdf-lib';
+import { resolveForumIds, areaByKey } from '../config.js';
+import { coursePdfs, listEnrolled } from '../sources/evg.js';
+import { pending, get, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
+import { sleep } from '../util.js';
+import { log, warn } from '../logger.js';
+
+const MAX_FILE = 19 * 1024 * 1024;     // limite real por arquivo (testado: ~20 MB)
+const MAX_FILES = 10;                  // anexos por mensagem
+const MAX_MSG_BYTES = 45 * 1024 * 1024; // total por mensagem (testado: 45 MB passa)
+
+function safeName(s = '', max = 80) {
+  return String(s)
+    .replace(/[^\p{L}\p{N} ._()-]+/gu, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, max) || 'apostila';
+}
+
+async function getForum(client, areaKey) {
+  const id = resolveForumIds()[areaKey];
+  if (!id) throw new Error(`sem fórum para a área ${areaKey}`);
+  const forum = await client.channels.fetch(id).catch(() => null);
+  if (!forum || forum.type !== ChannelType.GuildForum) throw new Error(`fórum inválido (${areaKey})`);
+  return forum;
+}
+
+// ---------- PDF ----------
+
+async function buildPart(src, start, count) {
+  const out = await PDFDocument.create();
+  const pages = await out.copyPages(src, Array.from({ length: count }, (_, k) => start + k));
+  for (const p of pages) out.addPage(p);
+  return Buffer.from(await out.save());
+}
+
+/** Divide um PDF que não cabe em partes menores que o limite. */
+async function splitPdf(buf, budget = MAX_FILE) {
+  // capNumbers: alguns PDFs trazem números absurdos (ex.: 3.4e38) que
+  // confundem leitores; limitar ao máximo seguro evita o aviso e o risco.
+  const src = await PDFDocument.load(buf, { ignoreEncryption: true, updateMetadata: false, capNumbers: true });
+  const n = src.getPageCount();
+  if (n <= 1) return [buf];
+  const perPage = buf.length / n;
+  const count0 = Math.max(1, Math.floor((budget * 0.85) / perPage));
+  const parts = [];
+  let start = 0;
+  while (start < n) {
+    let cnt = Math.min(count0, n - start);
+    let bytes = await buildPart(src, start, cnt);
+    while (bytes.length > budget) {
+      if (cnt === 1) {
+        // Uma página sozinha já passa do limite: não dá para dividir mais.
+        const err = new Error(`página única de ${(bytes.length / 1048576).toFixed(1)} MB (limite ${(budget / 1048576).toFixed(0)} MB)`);
+        err.code = 'PDF_PAGE_TOO_BIG';
+        throw err;
+      }
+      cnt = Math.max(1, Math.floor(cnt / 2));
+      bytes = await buildPart(src, start, cnt);
+    }
+    parts.push(bytes);
+    start += cnt;
+  }
+  return parts;
+}
+
+// ---------- envio (agrupa anexos sem estourar o Discord) ----------
+
+class Sender {
+  constructor(thread) {
+    this.thread = thread; this.files = []; this.bytes = 0;
+    this.sent = 0; this.failed = [];
+  }
+  async add(buffer, name) {
+    if (this.files.length && (this.files.length >= MAX_FILES || this.bytes + buffer.length > MAX_MSG_BYTES)) await this.flush();
+    this.files.push(new AttachmentBuilder(buffer, { name }));
+    this.bytes += buffer.length;
+    if (this.files.length >= MAX_FILES) await this.flush();
+  }
+  async flush() {
+    if (!this.files.length) return;
+    const batch = this.files; this.files = []; this.bytes = 0;
+
+    if (await this.send(batch)) { this.sent += batch.length; await sleep(900); return; }
+
+    warn(`envio em lote falhou (${batch.length} arquivo(s), ${(batch.reduce((s, f) => s + f.attachment.length, 0) / 1048576).toFixed(1)} MB), tentando um a um`);
+    for (const f of batch) {
+      if (await this.send([f])) { this.sent++; await sleep(600); }
+      else this.failed.push(f.name);
+    }
+    await sleep(900);
+  }
+  /** Tenta enviar; repete só quando vale a pena (rede, 429, 5xx). */
+  async send(files) {
+    for (let i = 0; i < 4; i++) {
+      try {
+        await this.thread.send({ files });
+        return true;
+      } catch (e) {
+        const status = e.status || e.httpStatus || 0;
+        const retriable = !status || status === 429 || status >= 500;
+        if (!retriable) { warn('envio recusado:', status, e.message); return false; }
+        await sleep(2000 * (i + 1));
+      }
+    }
+    return false;
+  }
+}
+
+// ---------- post ----------
+
+function postContent(course) {
+  const area = areaByKey(course.area);
+  const head = `# ${course.title}\n> ${course.provider}${course.duration ? ` · ${course.duration}` : ''} · Certificado · ${area.label}`;
+  const desc = (course.description || '').trim();
+  const foot = '📄 A apostila está nos anexos abaixo.';
+  return [head, '', desc.slice(0, 1200), '', foot].join('\n').slice(0, 2000);
+}
+
+export async function publishCourse(client, course) {
+  // Baixa os PDFs ANTES de criar o post: se o Moodle falhar, não fica post vazio.
+  const { pdfs } = await coursePdfs(course.oferta);
+  if (!pdfs.length) return null; // curso sem PDF não vira post
+
+  // Prepara TODOS os anexos antes de criar o post (se algum falhar, nem posta).
+  const files = [];
+  for (const pdf of pdfs) {
+    const base = safeName(pdf.name || course.title);
+    if (pdf.buffer.length <= MAX_FILE) {
+      files.push({ buffer: pdf.buffer, name: `${base}.pdf` });
+    } else {
+      const parts = await splitPdf(pdf.buffer);
+      parts.forEach((buf, i) => {
+        // só os PDFs divididos ganham "parte N" na frente
+        const nm = parts.length > 1 ? `parte ${i + 1} - ${base}.pdf` : `${base}.pdf`;
+        files.push({ buffer: buf, name: nm });
+      });
+    }
+    pdf.buffer = null; // libera o original
+  }
+
+  const forum = await getForum(client, course.area);
+  const name = course.title.replace(/[\n\r]/g, ' ').slice(0, 100) || 'Curso';
+  const thread = await forum.threads.create({ name, message: { content: postContent(course) } });
+
+  const sender = new Sender(thread);
+  try {
+    for (const f of files) await sender.add(f.buffer, f.name);
+    await sender.flush();
+    if (sender.sent !== files.length) {
+      const fail = sender.failed.length ? ` | falhou: ${sender.failed.slice(0, 3).join(', ')}` : '';
+      throw new Error(`enviou ${sender.sent}/${files.length} anexos${fail}`);
+    }
+  } catch (e) {
+    await thread.delete().catch(() => {});
+    throw e;
+  }
+
+  markPublished(course.id, { forum: forum.id, thread: thread.id, pages: sender.sent });
+  return thread;
+}
+
+// ---------- catálogo + fila ----------
+
+export async function refreshCatalog() {
+  const list = await listEnrolled();
+  const added = upsertCourses(list);
+  const pruned = pruneMissing(list.map((c) => c.id));
+  log(`catálogo: ${list.length} cursos (${added} novos${pruned ? `, ${pruned} removidos` : ''})`);
+  return { total: list.length, added, pruned };
+}
+
+let running = false;
+
+/** Reconhece posts que já existem no Discord (rodada interrompida, catalog antigo). */
+export async function syncPublishedFromDiscord(client) {
+  const ids = resolveForumIds();
+  let found = 0;
+  for (const [area, forumId] of Object.entries(ids)) {
+    const forum = await client.channels.fetch(forumId).catch(() => null);
+    if (!forum) continue;
+    const names = new Map();
+    const active = await forum.threads.fetchActive().catch(() => null);
+    for (const t of active?.threads?.values() || []) names.set(t.name, t.id);
+    const archived = await forum.threads.fetchArchived({ limit: 100 }).catch(() => null);
+    for (const t of archived?.threads?.values() || []) if (!names.has(t.name)) names.set(t.name, t.id);
+
+    for (const c of byArea(area)) {
+      if (c.thread) continue;
+      const key = c.title.replace(/[\n\r]/g, ' ').slice(0, 100) || 'Curso';
+      const id = names.get(key);
+      if (id) { markPublished(c.id, { forum: forumId, thread: id, pages: c.pages || 0 }); found++; }
+    }
+  }
+  if (found) log(`catálogo: ${found} post(s) que já existiam foram reconhecidos`);
+  return found;
+}
+
+/** Publica os cursos que ainda não têm post. Retomável. */
+export async function publishPending(client, { limit = Infinity, watch = false, deadline = Infinity } = {}) {
+  if (running) return { published: 0, remaining: pending().length, busy: true };
+  running = true;
+  try {
+    let done = 0;
+    for (;;) {
+      const list = pending().filter((c) => (c.tries || 0) < 3);
+      if (!list.length) break;
+      let ok = 0;
+      for (const c of list) {
+        if (done >= limit) return { published: done, remaining: pending().length, limited: true };
+        if (Date.now() >= deadline) return { published: done, remaining: pending().length, timeUp: true };
+        const full = get(c.id) || c;
+        try {
+          const t = await publishCourse(client, full);
+          if (t) {
+            done++;
+            log(`  ✔ publicado: ${full.title.slice(0, 60)}`);
+          } else {
+            markSkipped(c.id, 'sem PDF');
+            log(`  – sem PDF, pulado: ${full.title.slice(0, 55)}`);
+          }
+          ok++;
+        } catch (e) {
+          if (e.code === 'PDF_PAGE_TOO_BIG') {
+            markSkipped(c.id, e.message);
+            warn('  – pulado:', full.title.slice(0, 55), '|', e.message);
+            ok++;
+          } else {
+            markTried(c.id, { error: e.message });
+            warn('publicar falhou:', full.title.slice(0, 40), e.message);
+          }
+        }
+        await sleep(1500);
+      }
+      if (!ok) break;          // nada avançou — evita loop infinito
+      if (!watch) break;
+      if (done >= limit) break;
+    }
+    return { published: done, remaining: pending().length };
+  } finally {
+    running = false;
+  }
+}

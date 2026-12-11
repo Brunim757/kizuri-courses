@@ -1,0 +1,21 @@
+{
+  "name": "kizuri-courses",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bot que publica as apostilas (PDF) da Escola Virtual de Governo no Discord, página por página.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "setup": "node scripts/setup.mjs",
+    "publish": "node scripts/publish-all.mjs",
+    "setup:staff": "node scripts/setup.mjs --staff"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "pdf-lib": "^1.17.1"
+  }
+}

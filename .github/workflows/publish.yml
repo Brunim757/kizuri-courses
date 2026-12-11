@@ -1,0 +1,79 @@
+name: Publicar catálogo
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: 'Tempo máximo desta rodada (min)'
+        default: '240'
+      limite:
+        description: 'Máximo de cursos nesta rodada (0 = sem limite)'
+        default: '0'
+  schedule:
+    - cron: '0 */6 * * *'
+
+concurrency:
+  group: publicar
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Credenciais
+        run: |
+          cat > .env <<EOF
+          DISCORD_TOKEN=${{ secrets.DISCORD_TOKEN }}
+          CLIENT_ID=${{ secrets.CLIENT_ID }}
+          GUILD_ID=${{ secrets.GUILD_ID }}
+          EVG_USER=${{ secrets.EVG_USER }}
+          EVG_PASS=${{ secrets.EVG_PASS }}
+          AUTO_PUBLISH=0
+          EOF
+
+      - name: Publicar
+        env:
+          MIN: ${{ inputs.minutos || '240' }}
+          LIM: ${{ inputs.limite || '0' }}
+        run: |
+          ARGS="--minutes=$MIN"
+          if [ "$LIM" != "0" ]; then ARGS="$ARGS $LIM"; fi
+          echo "rodando: node scripts/publish-all.mjs $ARGS"
+          node scripts/publish-all.mjs $ARGS
+
+      - name: Guardar catalog.json (download)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-${{ github.run_number }}
+          path: |
+            data/catalog.json
+            server-state.json
+          if-no-files-found: warn
+
+      - name: Salvar progresso no repositório
+        if: always()
+        run: |
+          git config user.name "kizuri-bot"
+          git config user.email "bot@kizuri.local"
+          git add -f data/catalog.json server-state.json
+          if git diff --cached --quiet; then
+            echo "catálogo sem mudanças"
+          else
+            git commit -m "catálogo: $(date -u +%FT%TZ) [skip ci]"
+            git push
+          fi
