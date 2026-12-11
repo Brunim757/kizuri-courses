@@ -10,6 +10,11 @@
 // ============================================================
 import { AttachmentBuilder, ChannelType } from 'discord.js';
 import { PDFDocument } from 'pdf-lib';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { resolveForumIds, areaByKey } from '../config.js';
 import { coursePdfs, listEnrolled } from '../sources/evg.js';
 import { pending, get, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
@@ -35,6 +40,42 @@ async function getForum(client, areaKey) {
 }
 
 // ---------- PDF ----------
+
+const execFileP = promisify(execFile);
+let gsOk = null;
+
+/** Ghostscript instalado? (opcional: só usado quando uma página sozinha é grande demais) */
+async function hasGhostscript() {
+  if (gsOk != null) return gsOk;
+  try { await execFileP('gs', ['--version'], { timeout: 15000 }); gsOk = true; }
+  catch { gsOk = false; }
+  return gsOk;
+}
+
+/** Recompressão de emergência: reduz imagens sem mudar o conteúdo das páginas. */
+async function compressPdf(buf) {
+  if (!(await hasGhostscript())) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kizuri-pdf-'));
+  const input = path.join(dir, 'in.pdf');
+  const output = path.join(dir, 'out.pdf');
+  try {
+    fs.writeFileSync(input, buf);
+    await execFileP('gs', [
+      '-sDEVICE=pdfwrite', '-dCompatibilityLevel=1.5', '-dPDFSETTINGS=/ebook',
+      '-dDetectDuplicateImages=true', '-dCompressFonts=true',
+      '-dNOPAUSE', '-dBATCH', '-dQUIET', `-sOutputFile=${output}`, input,
+    ], { timeout: 15 * 60 * 1000, maxBuffer: 16 * 1024 * 1024 });
+    const out = fs.readFileSync(output);
+    if (!out.length || out.length >= buf.length) return null;
+    log(`    PDF comprimido: ${(buf.length / 1048576).toFixed(1)} -> ${(out.length / 1048576).toFixed(1)} MB`);
+    return out;
+  } catch (e) {
+    warn('compressão falhou:', e.message);
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* noop */ }
+  }
+}
 
 async function buildPart(src, start, count) {
   const out = await PDFDocument.create();
@@ -135,15 +176,30 @@ export async function publishCourse(client, course) {
   const files = [];
   for (const pdf of pdfs) {
     const base = safeName(pdf.name || course.title);
-    if (pdf.buffer.length <= MAX_FILE) {
-      files.push({ buffer: pdf.buffer, name: `${base}.pdf` });
+    let buf = pdf.buffer;
+
+    if (buf.length <= MAX_FILE) {
+      files.push({ buffer: buf, name: `${base}.pdf` });
     } else {
-      const parts = await splitPdf(pdf.buffer);
-      parts.forEach((buf, i) => {
-        // só os PDFs divididos ganham "parte N" na frente
-        const nm = parts.length > 1 ? `parte ${i + 1} - ${base}.pdf` : `${base}.pdf`;
-        files.push({ buffer: buf, name: nm });
-      });
+      let parts = null;
+      try {
+        parts = await splitPdf(buf);
+      } catch (e) {
+        if (e.code !== 'PDF_PAGE_TOO_BIG') throw e;
+        // Uma página sozinha passa do limite: tenta comprimir o PDF antes de desistir.
+        const small = await compressPdf(buf);
+        if (!small) throw e;
+        buf = small;
+        if (buf.length <= MAX_FILE) files.push({ buffer: buf, name: `${base}.pdf` });
+        else parts = await splitPdf(buf);
+      }
+      if (parts) {
+        parts.forEach((part, i) => {
+          // só os PDFs divididos ganham "parte N" na frente
+          const nm = parts.length > 1 ? `parte ${i + 1} - ${base}.pdf` : `${base}.pdf`;
+          files.push({ buffer: part, name: nm });
+        });
+      }
     }
     pdf.buffer = null; // libera o original
   }
@@ -206,13 +262,16 @@ export async function syncPublishedFromDiscord(client) {
 }
 
 /** Publica os cursos que ainda não têm post. Retomável. */
-export async function publishPending(client, { limit = Infinity, watch = false, deadline = Infinity } = {}) {
+export async function publishPending(client, { limit = Infinity, watch = false, deadline = Infinity, match = '' } = {}) {
   if (running) return { published: 0, remaining: pending().length, busy: true };
   running = true;
+  const needle = String(match || '').toLowerCase();
   try {
     let done = 0;
     for (;;) {
-      const list = pending().filter((c) => (c.tries || 0) < 3);
+      const list = pending()
+        .filter((c) => (c.tries || 0) < 3)
+        .filter((c) => !needle || (c.title || '').toLowerCase().includes(needle));
       if (!list.length) break;
       let ok = 0;
       for (const c of list) {

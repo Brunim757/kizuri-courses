@@ -9,6 +9,9 @@ on:
       limite:
         description: 'Máximo de cursos nesta rodada (0 = sem limite)'
         default: '0'
+      filtro:
+        description: 'Publicar só cursos que contenham este texto (vazio = todos)'
+        default: ''
   schedule:
     - cron: '0 */6 * * *'
 
@@ -34,6 +37,9 @@ jobs:
       - name: Instalar dependências
         run: npm ci
 
+      - name: Ghostscript (PDFs com página gigante)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ghostscript
+
       - name: Credenciais
         run: |
           cat > .env <<EOF
@@ -49,11 +55,17 @@ jobs:
         env:
           MIN: ${{ inputs.minutos || '240' }}
           LIM: ${{ inputs.limite || '0' }}
+          FILTRO: ${{ inputs.filtro || '' }}
         run: |
-          ARGS="--minutes=$MIN"
-          if [ "$LIM" != "0" ]; then ARGS="$ARGS $LIM"; fi
-          echo "rodando: node scripts/publish-all.mjs $ARGS"
-          node scripts/publish-all.mjs $ARGS
+          LIM_ARG=""
+          if [ "$LIM" != "0" ]; then LIM_ARG="$LIM"; fi
+          if [ -n "$FILTRO" ]; then
+            echo "rodando: minutos=$MIN limite=$LIM filtro=$FILTRO"
+            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG --match="$FILTRO"
+          else
+            echo "rodando: minutos=$MIN limite=$LIM"
+            node scripts/publish-all.mjs --minutes="$MIN" $LIM_ARG
+          fi
 
       - name: Guardar catalog.json (download)
         if: always()

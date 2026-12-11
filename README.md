@@ -28,7 +28,7 @@ São **757 cursos** distribuídos nas 16 áreas — **sem categoria "Outros"**: 
 
 1. Lê as inscrições ativas da conta na EVG (**757 cursos**; "Eixo N" é ignorado).
 2. Para cada curso: abre o Moodle, acha os **PDFs** das apostilas, **baixa cada PDF inteiro** e envia no post do curso. Depois **descarta** o arquivo.
-3. Se **algum** PDF passar do limite do Discord (~10 MB), divide **só esse** em partes e nomeia `parte 1`, `parte 2`… na frente. PDFs que cabem vão com o nome normal.
+3. Se **algum** PDF passar do limite do Discord (~19 MB por arquivo), divide **só esse** em partes e nomeia `parte 1`, `parte 2`… na frente. PDFs que cabem vão com o nome normal.
 4. Curso **sem PDF não vira post** — nunca publica link da EVG.
 5. Responde a **`/curso`** e **`/buscar`** (o mesmo comando, dois nomes).
 
@@ -66,6 +66,34 @@ Para recriar/reaplicar o cargo sem apagar nada: `npm run setup:staff`.
 
 Para dar o cargo a alguém: Configurações do Servidor → Membros → escolher a pessoa → **+** no cargo `🛠️ Staff`.
 
+## ☁️ Publicar pelo GitHub Actions (sem deixar o celular ligado)
+
+O repositório já tem o workflow **`.github/workflows/publish.yml`**:
+
+- Roda **a cada 6 horas** e também no botão **Run workflow**.
+- Cada rodada publica até **5h30** (330 min) e para sozinha; a próxima continua de onde parou.
+- **Salva o `data/catalog.json` de volta no repositório** (commit automático) — assim o estado não se perde.
+- Também sobe o `catalog.json` como **artifact** do run (Actions → run → Artifacts → `catalog-N`).
+
+No botão **Run workflow** dá para escolher: `minutos`, `limite` (nº de cursos) e `filtro` (publicar só cursos com certo texto).
+
+Para atualizar o catálogo aqui no seu projeto, depois de uma rodada:
+
+```bash
+git pull
+```
+
+> Não rode publicação local **ao mesmo tempo** que o CI — os dois criariam posts duplicados.
+
+Segredos usados pelo workflow (já configurados): `DISCORD_TOKEN`, `CLIENT_ID`, `GUILD_ID`, `EVG_USER`, `EVG_PASS`.
+
+## 📦 Limites do PDF
+
+- Testado neste servidor: **~20 MB por arquivo** e **~45 MB por mensagem**.
+- PDF até 19 MB vai **inteiro**, com o nome original.
+- PDF maior: divide em partes com `parte 1`, `parte 2`… na frente — **só quando precisa**.
+- Se uma **página sozinha** for gigante (ex.: 49 MB), o bot tenta **comprimir com Ghostscript** e, se ainda não couber, divide o comprimido. Sem Ghostscript, o curso é marcado como "página acima do limite" e não vira post quebrado. No Termux: `pkg install ghostscript` (o CI já instala).
+
 ## 🔐 `.env`
 
 ```
@@ -94,5 +122,5 @@ scripts/
 ## 📝 Notas
 
 - **PDF não fica no bot**: é baixado, enviado ao Discord e liberado da memória. O catálogo guarda só título/área/link do post.
-- **Limite do Discord** (servidor sem boost): ~10 MB por arquivo. Por isso a divisão só dos PDFs grandes.
+- **Limite do Discord neste servidor**: ~20 MB por arquivo (testado) e ~45 MB por mensagem. Por isso a divisão só dos PDFs grandes.
 - **Resumível**: o `data/catalog.json` marca o que já foi publicado; rodar de novo pula o que já tem post.
