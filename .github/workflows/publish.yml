@@ -86,6 +86,10 @@ jobs:
         run: |
           git config user.name "kizuri-bot"
           git config user.email "bot@kizuri.local"
+          # A rodada pode durar horas; se o main andou nesse meio-tempo,
+          # recoloca o commit em cima do remoto em vez de ser rejeitado.
+          git fetch origin main
+          git reset --soft origin/main
           git add -f data/catalog.json server-state.json
           if git diff --cached --quiet; then
             echo "catálogo sem mudanças"
