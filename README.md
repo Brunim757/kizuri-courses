@@ -73,6 +73,20 @@ Para recriar/reaplicar o cargo sem apagar nada: `npm run setup:staff`.
 
 Para dar o cargo a alguém: Configurações do Servidor → Membros → escolher a pessoa → **+** no cargo `🛠️ Staff`.
 
+## 🔔 Cargos de ping
+
+Três cargos de notificação, **sem nenhuma permissão** — servem só para mencionar quem quer ser avisado:
+
+| Cargo | Para quê |
+|---|---|
+| `🔔 Ping Cursos` | novos cursos publicados |
+| `📢 Ping Avisos` | avisos e novidades do servidor |
+| `🤝 Ping Parcerias` | parcerias e contatos |
+
+Para recriar/corrigir sem apagar nada: `node scripts/add-ping-roles.mjs`.
+
+Para dar um cargo a alguém: Configurações do Servidor → Membros → escolher a pessoa → **+** no cargo.
+
 ## ☁️ Publicar pelo GitHub Actions (sem deixar o celular ligado)
 
 O repositório já tem o workflow **`.github/workflows/publish.yml`**:
@@ -125,6 +139,7 @@ src/
 scripts/
   setup.mjs           (re)cria o servidor inteiro
   add-forums.mjs      garante as áreas no Catálogo (não apaga nada)
+  add-ping-roles.mjs  cria/corrige os cargos de ping
   publish-all.mjs     publica em lote, retomável, por fonte
 ```
 

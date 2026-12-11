@@ -3,7 +3,7 @@
 //
 //  APAGA todos os canais e cargos atuais e recria:
 //    📖 Servidor     #guia (como usar + regras)
-//    🎓 Catálogo     16 fóruns por área (só o bot publica)
+//    🎓 Catálogo     26 fóruns por área (só o bot publica)
 //    💬 Comunidade   #buscar · #papo · #pedidos
 //
 //  Rode:  node scripts/setup.mjs
@@ -40,6 +40,13 @@ const staffOverwrite = (id) => ({
   allow: bits(P.VIEW, P.READ, P.ADD_REACTIONS, P.SEND_IN_THREADS, P.EMBED, P.ATTACH, P.MANAGE_THREADS),
   deny: bits(P.SEND, P.CREATE_PUBLIC_THREADS),
 });
+
+// Cargos de notificação: sem permissões, só para mencionar quem quer ser avisado.
+const PINGS = [
+  { key: 'cursos', name: '🔔 Ping Cursos', color: 0x6c5ce7 },
+  { key: 'avisos', name: '📢 Ping Avisos', color: 0xfee75c },
+  { key: 'parcerias', name: '🤝 Ping Parcerias', color: 0xeb459e },
+];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -96,6 +103,28 @@ async function ensureStaff() {
     await api('PATCH', `/guilds/${G}/roles/${role.id}`, { permissions: STAFF_PERMS });
   }
   return role;
+}
+
+async function ensurePings() {
+  const roles = (await api('GET', `/guilds/${G}/roles`)).body || [];
+  const ids = {};
+  for (const p of PINGS) {
+    let role = roles.find((r) => r.name === p.name);
+    if (!role) {
+      const r = await api('POST', `/guilds/${G}/roles`, {
+        name: p.name, color: p.color, hoist: false, mentionable: false, permissions: '0',
+      });
+      role = r.body;
+      console.log(r.ok ? `  + cargo ${p.name}` : `  ! cargo ${p.name}: ${r.error}`);
+    } else {
+      await api('PATCH', `/guilds/${G}/roles/${role.id}`, {
+        color: p.color, hoist: false, mentionable: false, permissions: '0',
+      });
+    }
+    if (role?.id) ids[p.key] = role.id;
+    await sleep(220);
+  }
+  return ids;
 }
 
 /** Dá ao staff acesso de resposta dentro dos posts, sem poder criar posts. */
@@ -162,6 +191,8 @@ async function main() {
 
   console.log('# Cargo de staff');
   const staff = await ensureStaff();
+  console.log('# Cargos de ping');
+  const pings = await ensurePings();
 
   console.log('# Identidade');
   const g = await api('PATCH', `/guilds/${G}`, { name: 'Kizuri Courses' });
@@ -244,7 +275,7 @@ async function main() {
     guild: G,
     categories: { info: cInfo?.id, catalog: cCatalog?.id, community: cCommunity?.id },
     channels: { guia: guia?.id, buscar: buscar?.id, papo: papo?.id, pedidos: pedidos?.id },
-    roles: { staff: staff?.id },
+    roles: { staff: staff?.id, ping: pings },
     forums,
   }, null, 2));
 
