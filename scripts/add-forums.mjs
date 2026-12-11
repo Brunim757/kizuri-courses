@@ -60,6 +60,8 @@ const GUIDE_TEXT = [
   '',
   '**Para achar:** use `/curso` com o nome ou o tema do curso — ele te leva direto ao post.',
   '',
+  '**Avisos:** escolha no onboarding (ou em **Canais e cargos**) quais pings quer receber.',
+  '',
   '**Regras:** respeito acima de tudo. O Catálogo é a biblioteca; conversa é no **#・papo** e sugestões no **#・pedidos**. Sem pirataria, spam ou autopromoção.',
 ].join('\n');
 

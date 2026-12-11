@@ -85,6 +85,22 @@ Três cargos de notificação, **sem nenhuma permissão** — servem só para me
 
 Para recriar/corrigir sem apagar nada: `node scripts/add-ping-roles.mjs`.
 
+### Onboarding
+
+O onboarding do servidor já está ligado: ao entrar, a pessoa escolhe **Novos cursos**, **Avisos do servidor** e/ou **Parcerias**. Quem já está no servidor pode mudar depois em **Canais e cargos**.
+
+Para reaplicar a configuração:
+
+```bash
+node scripts/setup-onboarding.mjs
+```
+
+O onboarding é um recurso de servidor **Community**. Ao ativar, o Discord exige:
+- nível de verificação **Médio** (conta registrada há mais de 5 minutos);
+- filtro de conteúdo explícito para **todos os membros**.
+
+O script ativa isso automaticamente se precisar. Ele também reaproveita os IDs dos prompts, então rodar de novo não perde as escolhas já feitas.
+
 Para dar um cargo a alguém: Configurações do Servidor → Membros → escolher a pessoa → **+** no cargo.
 
 ## ☁️ Publicar pelo GitHub Actions (sem deixar o celular ligado)
@@ -140,6 +156,7 @@ scripts/
   setup.mjs           (re)cria o servidor inteiro
   add-forums.mjs      garante as áreas no Catálogo (não apaga nada)
   add-ping-roles.mjs  cria/corrige os cargos de ping
+  setup-onboarding.mjs liga o onboarding com a escolha dos pings
   publish-all.mjs     publica em lote, retomável, por fonte
 ```
 
