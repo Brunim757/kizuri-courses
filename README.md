@@ -1,6 +1,6 @@
 # 🎓 Kizuri Courses
 
-Biblioteca de **cursos gratuitos** no Discord, com duas fontes: **Escola Virtual de Governo (ENAP)** e **GINEAD**. Cada curso é um **post** com a **apostila em PDF** anexada, organizado em **26 áreas**. O bot baixa o PDF, envia no post e **descarta** — nada de PDF fica guardado no servidor.
+Biblioteca de **cursos gratuitos** no Discord, com três fontes: **Escola Virtual de Governo (ENAP)**, **GINEAD** e **Portal IDEA**. Cada curso é um **post** com a **apostila em PDF** anexada, organizado em **26 áreas**. O bot baixa o PDF, envia no post e **descarta** — nada de PDF fica guardado no servidor.
 
 ## 🗂️ Como o servidor está organizado
 
@@ -27,12 +27,12 @@ Biblioteca de **cursos gratuitos** no Discord, com duas fontes: **Escola Virtual
    🔎・buscar · 💬・papo · 💡・pedidos
 ```
 
-São **757 cursos da ENAP + 308 do GINEAD** nas mesmas **26 áreas** — **sem categoria "Outros"**: toda temática tem um lugar certo. Os 128 "Eixos" da ENAP (módulos de programa sem material próprio) ficam de fora.
+São **757 cursos da ENAP + 308 do GINEAD + 1 do Portal IDEA** nas mesmas **26 áreas** — **sem categoria "Outros"**: toda temática tem um lugar certo. Os 128 "Eixos" da ENAP (módulos de programa sem material próprio) ficam de fora.
 
 ## 🤖 O que o bot faz (só isso)
 
-1. Lê o catálogo das duas fontes: inscrições ativas na EVG (**757 cursos**; "Eixo N" é ignorado) e os cursos livres do GINEAD (**308**).
-2. Para cada curso: acha os **PDFs** das apostilas, **baixa cada PDF inteiro** e envia no post do curso. Depois **descarta** o arquivo. No GINEAD a matrícula é gratuita e feita automaticamente só na hora de publicar, para liberar a apostila.
+1. Lê o catálogo das três fontes: inscrições ativas na EVG (**757 cursos**; "Eixo N" é ignorado), os cursos livres do GINEAD (**308**) e o curso de escrita do Portal IDEA (**1**).
+2. Para cada curso: acha os **PDFs** das apostilas, **baixa cada PDF inteiro** e envia no post do curso. Depois **descarta** o arquivo. No GINEAD a matrícula é gratuita e feita automaticamente só na hora de publicar, para liberar a apostila; no Portal IDEA o material é público e a apostila vem em HTML — a fonte monta o PDF na hora.
 3. Se **algum** PDF passar do limite do Discord (~19 MB por arquivo), divide **só esse** em partes e nomeia `parte 1`, `parte 2`… na frente. PDFs que cabem vão com o nome normal.
 4. Curso **sem PDF não vira post** — nunca publica link solto. No GINEAD, cursos só em HTML são marcados como pulados.
 5. Responde a **`/curso`** e **`/buscar`** (o mesmo comando, dois nomes).
@@ -57,6 +57,7 @@ Publicar (com o bot parado; retomável):
 node scripts/publish-all.mjs 5                    # publica só 5 (teste)
 node scripts/publish-all.mjs                      # publica tudo que falta
 node scripts/publish-all.mjs 5 --fonte=ginead     # só a fonte GINEAD
+node scripts/publish-all.mjs --fonte=portalidea   # só a fonte Portal IDEA
 node scripts/publish-all.mjs 1 --match=Logística  # só cursos com esse texto
 ```
 
@@ -112,7 +113,7 @@ O repositório já tem o workflow **`.github/workflows/publish.yml`**:
 - **Salva o `data/catalog.json` de volta no repositório** (commit automático) — assim o estado não se perde.
 - Também sobe o `catalog.json` como **artifact** do run (Actions → run → Artifacts → `catalog-N`).
 
-No botão **Run workflow** dá para escolher: `minutos`, `limite` (nº de cursos), `filtro` (publicar só cursos com certo texto) e `fonte` (`todas`, `evg` ou `ginead`).
+No botão **Run workflow** dá para escolher: `minutos`, `limite` (nº de cursos), `filtro` (publicar só cursos com certo texto) e `fonte` (`todas`, `evg`, `ginead` ou `portalidea`).
 
 Para atualizar o catálogo aqui no seu projeto, depois de uma rodada:
 
@@ -122,7 +123,7 @@ git pull
 
 > Não rode publicação local **ao mesmo tempo** que o CI — os dois criariam posts duplicados.
 
-Segredos usados pelo workflow (já configurados): `DISCORD_TOKEN`, `CLIENT_ID`, `GUILD_ID`, `EVG_USER`, `EVG_PASS`. As duas fontes usam o **mesmo e-mail e senha** (`EVG_USER`/`EVG_PASS`).
+Segredos usados pelo workflow (já configurados): `DISCORD_TOKEN`, `CLIENT_ID`, `GUILD_ID`, `EVG_USER`, `EVG_PASS`. ENAP e GINEAD usam o **mesmo e-mail e senha** (`EVG_USER`/`EVG_PASS`); o Portal IDEA é público e não pede login.
 
 ## 📦 Limites do PDF
 
@@ -149,6 +150,7 @@ src/
   db.js               catálogo em JSON (metadados + status; nunca PDF)
   sources/evg.js      login → Moodle → baixa os PDFs das apostilas
   sources/ginead.js   login → matrícula grátis → apostila única ou por aula
+  sources/portalidea.js  material público em HTML → monta o PDF da apostila
   discord/publish.js  cria o post e envia os PDFs (divide só os grandes)
   discord/commands.js /curso e /buscar (com autocomplete)
   index.js            bot: sobe os comandos; publica só se AUTO_PUBLISH=1

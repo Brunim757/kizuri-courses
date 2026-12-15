@@ -54,7 +54,7 @@ function saveState(state) {
 }
 
 const GUIDE_TEXT = [
-  'Uma biblioteca de **cursos gratuitos** da Escola Virtual de Governo (ENAP) e do **GINEAD**, organizada por área.',
+  'Uma biblioteca de **cursos gratuitos** da Escola Virtual de Governo (ENAP), do **GINEAD** e do **Portal IDEA**, organizada por área.',
   '',
   '**Para estudar:** abra a área que quiser no **🎓 Catálogo de Cursos**. Dentro do post está a **apostila em PDF** para baixar.',
   '',

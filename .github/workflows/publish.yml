@@ -13,7 +13,7 @@ on:
         description: 'Publicar só cursos que contenham este texto (vazio = todos)'
         default: ''
       fonte:
-        description: 'Fonte: todas, evg ou ginead'
+        description: 'Fonte: todas, evg, ginead ou portalidea'
         default: 'todas'
 
 concurrency:

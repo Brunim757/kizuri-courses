@@ -18,6 +18,7 @@ import path from 'node:path';
 import { resolveForumIds, areaByKey } from '../config.js';
 import { coursePdfs, listEnrolled } from '../sources/evg.js';
 import { coursePdfs as gineadCoursePdfs, listCourses as listGineadCourses } from '../sources/ginead.js';
+import { coursePdfs as ideaCoursePdfs, listCourses as listIdeaCourses } from '../sources/portalidea.js';
 import { pending, get, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
 import { sleep } from '../util.js';
 import { log, warn } from '../logger.js';
@@ -162,7 +163,9 @@ class Sender {
 
 function postContent(course) {
   const area = areaByKey(course.area);
-  const cert = course.source === 'ginead' ? 'Certificado opcional' : 'Certificado';
+  const cert = course.source === 'ginead' ? 'Certificado opcional'
+    : course.source === 'portalidea' ? 'Certificado pago (opcional)'
+    : 'Certificado';
   const head = `# ${course.title}\n> ${course.provider}${course.duration ? ` · ${course.duration}` : ''} · ${cert} · ${area.label}`;
   const desc = (course.description || '').trim();
   const foot = '📄 A apostila está nos anexos abaixo.';
@@ -176,6 +179,15 @@ export async function publishCourse(client, course) {
     const r = await gineadCoursePdfs(course);
     pdfs = r.pdfs;
     // guarda duração/descrição da página pública para o post e para a busca
+    if (r.duration || r.description) {
+      course.duration = course.duration || r.duration;
+      course.description = course.description || r.description;
+      upsertCourses([{ id: course.id, duration: course.duration, description: course.description }]);
+    }
+  } else if (course.source === 'portalidea') {
+    // O material público vem em HTML; a própria fonte monta o PDF.
+    const r = await ideaCoursePdfs(course);
+    pdfs = r.pdfs;
     if (r.duration || r.description) {
       course.duration = course.duration || r.duration;
       course.description = course.description || r.description;
@@ -242,17 +254,19 @@ export async function publishCourse(client, course) {
 // ---------- catálogo + fila ----------
 
 export async function refreshCatalog() {
-  const [evg, ginead] = await Promise.all([
+  const [evg, ginead, idea] = await Promise.all([
     listEnrolled().catch((e) => { warn('catálogo EVG:', e.message); return []; }),
     listGineadCourses().catch((e) => { warn('catálogo GINEAD:', e.message); return []; }),
+    listIdeaCourses().catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
   ]);
-  const added = upsertCourses([...evg, ...ginead]);
+  const added = upsertCourses([...evg, ...ginead, ...idea]);
   // Só remove o que sumiu quando a fonte respondeu de verdade.
   const prunedEvg = evg.length ? pruneMissing(evg.map((c) => c.id), 'evg') : 0;
   const prunedGinead = ginead.length ? pruneMissing(ginead.map((c) => c.id), 'ginead') : 0;
-  const pruned = prunedEvg + prunedGinead;
-  log(`catálogo: ${evg.length} EVG + ${ginead.length} GINEAD (${added} novos${pruned ? `, ${pruned} removidos` : ''})`);
-  return { total: evg.length + ginead.length, evg: evg.length, ginead: ginead.length, added, pruned };
+  const prunedIdea = idea.length ? pruneMissing(idea.map((c) => c.id), 'portalidea') : 0;
+  const pruned = prunedEvg + prunedGinead + prunedIdea;
+  log(`catálogo: ${evg.length} EVG + ${ginead.length} GINEAD + ${idea.length} Portal IDEA (${added} novos${pruned ? `, ${pruned} removidos` : ''})`);
+  return { total: evg.length + ginead.length + idea.length, evg: evg.length, ginead: ginead.length, idea: idea.length, added, pruned };
 }
 
 let running = false;
@@ -275,10 +289,11 @@ export async function syncPublishedFromDiscord(client) {
       const key = c.title.replace(/[\n\r]/g, ' ').slice(0, 100) || 'Curso';
       const t = names.get(key);
       if (!t) continue;
-      // Confere a fonte no post: EVG e GINEAD podem ter curso com o mesmo título.
+      // Confere a fonte no post: EVG, GINEAD e Portal IDEA podem ter curso com o mesmo título.
       const msg = await t.fetchStarterMessage().catch(() => null);
       const content = msg?.content || '';
-      const marker = (c.source || 'evg') === 'ginead' ? 'GINEAD' : 'Escola Virtual de Governo';
+      const src = c.source || 'evg';
+      const marker = src === 'ginead' ? 'GINEAD' : src === 'portalidea' ? 'Portal IDEA' : 'Escola Virtual de Governo';
       if (!content.includes(marker)) continue;
       markPublished(c.id, { forum: forumId, thread: t.id, pages: c.pages || 0 });
       found++;
