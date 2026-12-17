@@ -7,20 +7,38 @@ jobs:
   t:
     runs-on: ubuntu-latest
     steps:
-      - name: Testar acesso ao Portal IDEA
+      - name: Medir limite de requisições
         run: |
-          test_url() {
-            local u="$1"
-            echo "=== $u"
-            curl -sS -o /tmp/b -D /tmp/h -w "status=%{http_code} size=%{size_download} type=%{content_type}\n" \
-              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36" \
-              -H "Accept-Language: pt-BR,pt;q=0.9" \
-              -H "Referer: https://portalidea.com.br/" \
-              "$u" || true
-            echo "--- headers ---"; grep -iE "^(server|cf-ray|cf-mitigated|x-|content-type|location):" /tmp/h | head -15 || true
-            echo "--- body (500) ---"; head -c 500 /tmp/b; echo
+          cat > /tmp/probe.mjs <<'EOF'
+          const BASE = 'https://portalidea.com.br';
+          const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+          const H = { 'User-Agent': UA, 'Accept-Language': 'pt-BR,pt;q=0.9', Referer: BASE + '/', Accept: 'text/html,application/xhtml+xml' };
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const xml = await (await fetch(BASE + '/sitemap-apostilas.xml', { headers: H })).text();
+          const slugs = [...new Set([...xml.matchAll(/\/apostila\/\d+\/\d+\/[^/]+\/([a-z0-9-]+)</g)].map((m) => m[1]))];
+          console.log('slugs:', slugs.length);
+          const get = async (s) => {
+            try { const r = await fetch(`${BASE}/curso-gratuito-${s}`, { headers: H }); await r.arrayBuffer(); return r.status; }
+            catch { return 'ERR'; }
+          };
+          async function run(label, n, conc, delay) {
+            const list = slugs.slice(0, n); let i = 0; const out = [];
+            const t0 = Date.now();
+            await Promise.all(Array.from({ length: conc }, async () => {
+              while (i < list.length) {
+                const s = list[i++];
+                out.push(await get(s));
+                if (delay) await sleep(delay);
+              }
+            }));
+            const ok = out.filter((x) => x === 200).length;
+            console.log(`${label}: ok ${ok}/${n} | ${((Date.now() - t0) / 1000).toFixed(1)}s | status: ${JSON.stringify(out.reduce((a, s) => ((a[s] = (a[s] || 0) + 1), a), {}))}`);
           }
-          test_url "https://portalidea.com.br/curso-gratuito-informatica-basica"
-          test_url "https://portalidea.com.br/apostila-arquivo/informtica-bsica-apostila01.pdf"
-          test_url "https://portalidea.com.br/sitemap-apostilas.xml"
-          test_url "https://portalidea.com.br/"
+          await run('sequencial sem pausa', 25, 1, 0);
+          await run('sequencial 700ms', 25, 1, 700);
+          await run('concorrencia 3', 30, 3, 0);
+          await run('concorrencia 8', 30, 8, 0);
+          await sleep(3000);
+          await run('sequencial 300ms (2a volta)', 25, 1, 300);
+          EOF
+          node /tmp/probe.mjs
