@@ -61,6 +61,10 @@ jobs:
           LIM: ${{ inputs.limite || '0' }}
           FILTRO: ${{ inputs.filtro || '' }}
           FONTE: ${{ inputs.fonte || 'todas' }}
+          # O Portal IDEA bloqueia IP de datacenter: no CI o catálogo vem do
+          # data/catalog.json commitado e só os PDFs estáticos são baixados.
+          PORTALIDEA_REFRESH: '0'
+          PORTALIDEA_HTML_FALLBACK: '0'
         run: |
           LIM_ARG=""
           if [ "$LIM" != "0" ]; then LIM_ARG="$LIM"; fi

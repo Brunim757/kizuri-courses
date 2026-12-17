@@ -297,10 +297,16 @@ export async function publishCourse(client, course) {
 // ---------- catálogo + fila ----------
 
 export async function refreshCatalog() {
+  // O Portal IDEA bloqueia IPs de datacenter sem aviso. No CI o catálogo
+  // dele vem do data/catalog.json já commitado (PORTALIDEA_REFRESH=0);
+  // a atualização é feita de uma máquina residencial.
+  const refreshIdea = process.env.PORTALIDEA_REFRESH !== '0';
   const [evg, ginead, idea] = await Promise.all([
     listEnrolled().catch((e) => { warn('catálogo EVG:', e.message); return []; }),
     listGineadCourses().catch((e) => { warn('catálogo GINEAD:', e.message); return []; }),
-    listIdeaCourses().catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
+    refreshIdea
+      ? listIdeaCourses().catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; })
+      : Promise.resolve([]),
   ]);
   const added = upsertCourses([...evg, ...ginead, ...idea]);
   // Só remove o que sumiu quando a fonte respondeu de verdade.

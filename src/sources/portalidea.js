@@ -30,6 +30,8 @@ const HEADERS = {
 };
 const PROVIDER = 'Portal IDEA';
 const CONCURRENCY = 8;
+// No CI as páginas do site são bloqueadas; lá só os PDFs estáticos valem.
+const HTML_FALLBACK = process.env.PORTALIDEA_HTML_FALLBACK !== '0';
 const MAX_PDF_MB = 120;
 const RETRIABLE = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -163,12 +165,12 @@ async function fetchText(url, tries = 5) {
 }
 
 /** GET com portão de taxa e pausa global em 403/429/5xx. */
-async function fetchRetry(url, accept = 'text/html', tries = 6) {
+async function fetchRetry(url, accept = 'text/html', tries = 6, extra = {}) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
       await gate();
-      const res = await fetch(url, { headers: { ...HEADERS, Accept: accept } });
+      const res = await fetch(url, { headers: { ...HEADERS, ...extra, Accept: accept } });
       if (res.ok) return res;
       last = Object.assign(new Error(`http ${res.status}`), { status: res.status });
       if (!RETRIABLE.has(res.status)) throw last;
@@ -265,10 +267,13 @@ export async function loadListing() {
 
   const pages = [{ n: 1, html: first }];
   const rest = Array.from({ length: last - 1 }, (_, i) => i + 2);
+  let fails = 0;
   await pool(rest, CONCURRENCY, async (n) => {
+    if (fails > 10) return;                      // IP bloqueado: desiste já
     try {
       pages.push({ n, html: await fetchText(`${BASE}/listacursos-a-${n}`) });
     } catch (e) {
+      if (++fails > 10) throw new Error(`listagem bloqueada (${e.message})`);
       warn(`portalidea listagem página ${n}:`, e.message);
     }
   });
@@ -318,7 +323,6 @@ export async function listCourses() {
       title: meta.title || titleFromSlug(slug),
       area: meta.area || 'profissoes',
       duration: meta.duration || '',
-      description: '',
       url: `${BASE}/curso-gratuito-${slug}`,
       provider: PROVIDER,
       source: 'portalidea',
@@ -500,6 +504,11 @@ export async function coursePdfs(course = {}) {
     ? course.apostilas
     : [{ n: 1, url: '' }, { n: 2, url: '' }, { n: 3, url: '' }, { n: 4, url: '' }];
 
+  // Curso sabidamente sem PDF oficial: no CI não há como montar o texto.
+  if (course.pdfOk === false && HTML_FALLBACK === false) {
+    return { pdfs: [], duration: course.duration, description: course.description };
+  }
+
   const pdfs = [];
   const errors = [];   // falhas que podem ser passageiras (403/429/5xx)
   for (const ap of list) {
@@ -517,7 +526,12 @@ export async function coursePdfs(course = {}) {
       log(`    PDF oficial: Apostila ${n} (${(real.length / 1024).toFixed(0)} KB)`);
       continue;
     }
-    // Sem PDF oficial: monta a partir do texto da página.
+    // Sem PDF oficial: monta a partir do texto da página — mas só quando
+    // a máquina alcança as páginas do site (no CI elas são bloqueadas).
+    if (HTML_FALLBACK === false) {
+      warn(`portalidea apostila ${n} de "${title}": sem PDF oficial`);
+      continue;
+    }
     if (!ap.url) { warn(`portalidea apostila ${n} de "${title}": sem url`); continue; }
     try {
       const html = await fetchText(ap.url);
@@ -541,6 +555,23 @@ export async function coursePdfs(course = {}) {
   }
 
   return { pdfs, duration: course.duration, description: course.description };
+}
+
+/**
+ * Existe PDF oficial para a apostila `n`? Só baixa 1 KB (Range), para
+ * dar para checar os ~3.000 cursos sem gastar banda.
+ */
+export async function probePdf(title, n = 1) {
+  const nm = normTitle(title);
+  const url = `${BASE}/apostila-arquivo/${nm}-apostila${String(n).padStart(2, '0')}.pdf`;
+  try {
+    const res = await fetchRetry(url, 'application/pdf', 4, { Range: 'bytes=0-1023' });
+    await res.arrayBuffer();
+    return true;
+  } catch (e) {
+    if (e.status === 404 || e.status === 410) return false;
+    throw e;
+  }
 }
 
 /** Descrição/carga do curso (1 requisição, só na hora de publicar). */
