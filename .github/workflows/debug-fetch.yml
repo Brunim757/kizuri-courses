@@ -7,37 +7,43 @@ jobs:
   t:
     runs-on: ubuntu-latest
     steps:
-      - name: Medir cota e recuperação
+      - name: PDFs estáticos vs páginas dinâmicas
         run: |
           cat > /tmp/probe.mjs <<'EOF'
           const BASE = 'https://portalidea.com.br';
-          const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-          const H = { 'User-Agent': UA, 'Accept-Language': 'pt-BR,pt;q=0.9', Referer: BASE + '/', Accept: 'text/html,application/xhtml+xml' };
-          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-          const xml = await (await fetch(BASE + '/sitemap-apostilas.xml', { headers: H })).text();
-          const slugs = [...new Set([...xml.matchAll(/\/apostila\/\d+\/\d+\/[^/]+\/([a-z0-9-]+)</g)].map((m) => m[1]))];
-          const get = async (s) => {
-            try { const r = await fetch(`${BASE}/curso-gratuito-${s}`, { headers: H }); await r.arrayBuffer(); return r.status; }
-            catch { return 'ERR'; }
+          const H = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Accept-Language': 'pt-BR,pt;q=0.9', Referer: BASE + '/',
           };
-          const t0 = Date.now();
-          let i = 0, ok = 0, err = 0, firstAt = null;
-          const conc = 5;
-          await Promise.all(Array.from({ length: conc }, async () => {
-            while (i < 700) {
-              const idx = i++;
-              const st = await get(slugs[idx]);
-              const el = ((Date.now() - t0) / 1000).toFixed(0);
-              if (st === 200) ok++;
-              else { err++; if (firstAt === null) { firstAt = idx; console.log(`primeiro erro ${st} na req #${idx} (${el}s)`); } }
-              if (idx % 100 === 0) console.log(`#${idx} ${el}s ok=${ok} err=${err}`);
-            }
-          }));
-          console.log(`TOTAL ok=${ok} err=${err} em ${((Date.now() - t0) / 1000).toFixed(0)}s`);
-          for (const wait of [30, 60, 120]) {
-            await sleep(wait * 1000);
-            const st = await get(slugs[5]);
-            console.log(`após pausa de ${wait}s -> ${st}`);
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+          const pdfs = [
+            'informtica-bsica-apostila01', 'informtica-bsica-apostila02',
+            'escrita-literria-e-criativa-apostila01', 'escrita-literria-e-criativa-apostila02',
+            'introduo-a-engenharia-mecanica-apostila01',
+            'administrao-financeira-apostila01', 'administrao-financeira-apostila02',
+            'libras-avanado-apostila01', 'pintura-predial-apostila01',
+            'redes-de-computadores-apostila01', 'massagem-tantrica-apostila01',
+          ];
+          let next = 0;
+          const gate = async (rate) => { const now = Date.now(); const s = Math.max(now, next); next = s + Math.ceil(1000 / rate); if (s > now) await sleep(s - now); };
+          async function run(label, urlFor, n, rate) {
+            let i = 0, ok = 0, err = 0; const st = {};
+            const t0 = Date.now();
+            await Promise.all(Array.from({ length: Math.max(1, rate) }, async () => {
+              while (i < n) {
+                const idx = i++; await gate(rate);
+                try {
+                  const r = await fetch(urlFor(idx), { headers: { ...H, Accept: '*/*' } });
+                  await r.arrayBuffer();
+                  st[r.status] = (st[r.status] || 0) + 1;
+                  if (r.ok) ok++; else err++;
+                } catch { err++; st.ERR = (st.ERR || 0) + 1; }
+              }
+            }));
+            console.log(`${label}: ok ${ok}/${n} | ${((Date.now() - t0) / 1000).toFixed(0)}s | ${JSON.stringify(st)}`);
           }
+          await run('PDFs 6/s', (i) => `${BASE}/apostila-arquivo/${pdfs[i % pdfs.length]}.pdf`, 60, 6);
+          await run('página de curso 6/s', (i) => `${BASE}/curso-gratuito-${['informatica-basica','pintura-predial','massagem-tantrica','libras-avancado'][i % 4]}`, 12, 6);
+          await run('PDFs 6/s (2a volta)', (i) => `${BASE}/apostila-arquivo/${pdfs[i % pdfs.length]}.pdf`, 30, 6);
           EOF
           node /tmp/probe.mjs
