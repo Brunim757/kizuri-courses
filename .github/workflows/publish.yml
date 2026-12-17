@@ -52,6 +52,9 @@ jobs:
           AUTO_PUBLISH=0
           EOF
 
+      - name: Auto-arquivamento dos fóruns (limite de tópicos ativos)
+        run: node scripts/set-forum-archive.mjs 60
+
       - name: Publicar
         env:
           MIN: ${{ inputs.minutos || '240' }}

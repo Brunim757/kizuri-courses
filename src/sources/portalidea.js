@@ -1,58 +1,260 @@
 // ============================================================
 //  Fonte: Portal IDEA — portalidea.com.br
 //
-//  Curso livre gratuito de escrita literária e criativa.
-//  O site chama as apostilas de "PDF", mas entrega o conteúdo
-//  como HTML (uma página por módulo). Aqui o texto oficial é
-//  extraído e montado em um PDF limpo, pronto para anexar no
-//  Discord — assim o curso também entra na regra "só com PDF".
+//  Catálogo grande (~2.900 cursos livres gratuitos). O material
+//  é público, sem login. Dois formatos de apostila:
 //
-//  Não há login, matrícula ou download: a página da apostila é
-//  pública e o material é o mesmo para todo mundo.
+//   1. PDF oficial em /apostila-arquivo/<titulo>-apostilaNN.pdf
+//      (a maioria). É o material de verdade, com imagens — vale
+//      mais que qualquer coisa montada aqui.
+//   2. Alguns cursos só têm o texto em HTML (páginas
+//      apostila__page). Nesses, o PDF é montado a partir do
+//      texto oficial, para o curso não ficar sem apostila.
+//
+//  O catálogo sai do sitemap-apostilas.xml (uma lista só, cobre
+//  tudo). Título/área/descrição vêm da página do curso (JSON-LD).
+//  A área é a categoria do site traduzida para as áreas do server.
 // ============================================================
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { cleanText, decodeEntities } from '../util.js';
 import { log, warn } from '../logger.js';
 
 const BASE = 'https://portalidea.com.br';
-const COURSE_URL = `${BASE}/curso-gratuito-escrita-literaria-e-criativa`;
-const COURSE_ID = 'portalidea-escrita-literaria-e-criativa';
-const COURSE_SLUG = 'escrita-literaria-e-criativa';
-const APOSTILAS = [1, 2, 3, 4];
 const UA = 'KizuriCoursesBot/1.0 (catalogo educacional PT-BR)';
+const PROVIDER = 'Portal IDEA';
+const CONCURRENCY = 5;
+const MAX_PDF_MB = 120;
+const RETRIABLE = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const apostilaUrl = (n) => `${BASE}/apostila/1111/${n}/apostila-${n}/${COURSE_SLUG}`;
+// Categorias do site (57 bases) -> áreas do servidor (26).
+const CATEGORY_AREA = {
+  'administracao': 'administracao',
+  'agricultura': 'sustentabilidade',
+  'animais': 'profissoes',
+  'artes': 'design',
+  'assistencia-social': 'saude',
+  'atualizacao-profissional': 'profissoes',
+  'biologia': 'saude',
+  'ciencia': 'educacao',
+  'ciencias-da-natureza': 'educacao',
+  'ciencias-humanas': 'educacao',
+  'comunicacao-social': 'comunicacao',
+  'construcao-civil': 'construcao',
+  'contabilidade': 'financas',
+  'culinaria': 'gastronomia',
+  'direito': 'direito',
+  'educacao': 'educacao',
+  'educacao-fisica': 'saude',
+  'enfermagem': 'saude',
+  'esporte': 'saude',
+  'estetica-e-beleza': 'profissoes',
+  'farmacia': 'saude',
+  'financas': 'financas',
+  'fisica-quantica': 'educacao',
+  'fisioterapia': 'saude',
+  'gestao': 'gestao',
+  'hidraulica': 'construcao',
+  'idiomas': 'idiomas',
+  'industria-e-tecnologia': 'eletrica',
+  'informatica': 'informatica',
+  'iniciacao-profissional': 'profissoes',
+  'jornalismo': 'comunicacao',
+  'logistica': 'compras',
+  'marketing': 'comunicacao',
+  'mecanica': 'eletrica',
+  'meio-ambiente': 'sustentabilidade',
+  'musica': 'design',
+  'nutricao': 'saude',
+  'odontologia': 'saude',
+  'outras-areas': 'profissoes',
+  'pedagogia': 'educacao',
+  'politica': 'gestao',
+  'psicanalise': 'saude',
+  'psicologia': 'saude',
+  'quimica': 'educacao',
+  'redes-sociais-games-e-gamificacao-na-educacao': 'educacao',
+  'religiao': 'educacao',
+  'saneamento': 'sustentabilidade',
+  'saude': 'saude',
+  'seguranca': 'seguranca',
+  'seguranca-do-trabalho': 'seguranca-trabalho',
+  'sociologia': 'educacao',
+  'tecnologia': 'informatica',
+  'telemarketing': 'comunicacao',
+  'terapias-integrativas': 'saude',
+  'transporte': 'sustentabilidade',
+  'turismo': 'turismo',
+  'veterinaria': 'saude',
+};
 
-const DESCRIPTION =
-  'Curso online gratuito de escrita literária e criativa: gêneros literários, personagens, enredo, estilo, planejamento, revisão e publicação. ' +
-  'Material em 4 apostilas, para quem quer começar a escrever um livro.';
+const areaForCategory = (slug = '') => {
+  const base = String(slug).replace(/^categoria-/, '').replace(/-\d+$/, '');
+  return CATEGORY_AREA[base] || 'profissoes';
+};
 
-/** Lista o curso. É uma fonte pequena e curada: um curso, quatro apostilas. */
-export async function listCourses() {
-  return [{
-    id: COURSE_ID,
-    slug: COURSE_SLUG,
-    title: 'Escrita Literária e Criativa',
-    area: 'comunicacao',
-    url: COURSE_URL,
-    provider: 'Portal IDEA',
-    source: 'portalidea',
-    duration: '2h a 280h',
-    description: DESCRIPTION,
-  }];
+/** Nome oficial do PDF: sem acento (o caractere some, não é trocado), minúsculo, hífen. */
+function normTitle(title = '') {
+  return String(title)
+    .replace(/[^\x20-\x7E]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
 }
 
-// ---------- HTML -> texto ----------
+function titleFromSlug(slug = '') {
+  return String(slug).split('-').map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
+}
+
+/** Roda `worker` sobre `items` com no máximo `size` em paralelo. */
+async function pool(items, size, worker) {
+  const list = [...items];
+  let i = 0;
+  const runners = Array.from({ length: Math.min(size, list.length) }, async () => {
+    while (i < list.length) {
+      const idx = i++;
+      await worker(list[idx]);
+    }
+  });
+  await Promise.all(runners);
+}
+
+async function fetchText(url, tries = 5) {
+  const res = await fetchRetry(url, 'text/html,application/xml', tries);
+  return res.text();
+}
+
+/** GET com backoff em 403/429/5xx (o site bloqueia rajadas). */
+async function fetchRetry(url, accept = 'text/html', tries = 5) {
+  let last;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: accept } });
+      if (res.ok) return res;
+      last = Object.assign(new Error(`http ${res.status}`), { status: res.status });
+      if (!RETRIABLE.has(res.status)) throw last;
+    } catch (e) {
+      if (e.status && !RETRIABLE.has(e.status)) throw e;
+      last = e;
+    }
+    await sleep(500 * 2 ** i + Math.random() * 500);
+  }
+  throw last;
+}
+
+/** Baixa o PDF real, se existir. Devolve null quando não há (404/410/HTML). */
+async function fetchRealPdf(url) {
+  let res;
+  try {
+    res = await fetchRetry(url, 'application/pdf', 4);
+  } catch (e) {
+    if (e.status === 404 || e.status === 410) return null;
+    throw e;
+  }
+  const type = res.headers.get('content-type') || '';
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!type.includes('pdf') && buf.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+  if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return null;
+  if (buf.length > MAX_PDF_MB * 1024 * 1024) { warn(`portalidea pdf grande demais (${(buf.length / 1048576).toFixed(1)} MB), pulando`); return null; }
+  return buf;
+}
+
+// ============================================================
+//  Catálogo
+// ============================================================
+
+/** mapa slug -> { seqs:Set, urls:Map<seq,url> } a partir do sitemap. */
+export async function loadSitemap() {
+  const xml = await fetchText(`${BASE}/sitemap-apostilas.xml`);
+  const map = new Map();
+  for (const m of xml.matchAll(/<loc>([^<]+)<\/loc>/g)) {
+    const u = m[1];
+    const mm = u.match(/\/apostila\/(\d+)\/(\d+)\/(.+)$/);
+    if (!mm) continue;
+    const slug = mm[3].split('/').pop();
+    const seq = Number(mm[2]);
+    if (!slug || !Number.isFinite(seq) || seq < 1) continue;
+    const e = map.get(slug) || { seqs: new Set(), urls: new Map() };
+    e.seqs.add(seq);
+    if (!e.urls.has(seq)) e.urls.set(seq, u);
+    map.set(slug, e);
+  }
+  return map;
+}
+
+/** Título, descrição, área e carga horária a partir da página do curso. */
+export async function fetchCourseMeta(slug) {
+  const html = await fetchText(`${BASE}/curso-gratuito-${slug}`);
+  let items = [];
+  const raw = (html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/) || [])[1];
+  if (raw) {
+    try { const j = JSON.parse(raw); items = Array.isArray(j) ? j : [j]; } catch { /* ignora */ }
+  }
+  const course = items.find((x) => x && x['@type'] === 'Course') || {};
+  const crumb = items.find((x) => x && x['@type'] === 'BreadcrumbList');
+  const catUrl = (crumb?.itemListElement || [])
+    .map((x) => x?.item || '')
+    .find((u) => /\/categoria-/.test(u)) || '';
+  const horas = html.match(/(\d+)\s*Horas?\s*a\s*(\d+)\s*Horas?/i);
+  return {
+    title: String(course.name || '').trim() || titleFromSlug(slug),
+    description: String(course.description || '').trim(),
+    area: areaForCategory(catUrl.split('/').pop()),
+    duration: horas ? `${horas[1]}h a ${horas[2]}h` : '',
+  };
+}
+
+/**
+ * Lista o catálogo inteiro. `known` (Set de ids) evita re-buscar a
+ * página dos cursos que já estão no catálogo — o metadado deles já
+ * foi salvo e não muda.
+ */
+export async function listCourses({ known } = {}) {
+  const knownSet = known instanceof Set ? known : new Set(known || []);
+  const sitemap = await loadSitemap();
+
+  const entries = [];
+  for (const [slug, e] of sitemap) {
+    const id = `portalidea-${slug}`;
+    const apostilas = [...e.seqs].sort((a, b) => a - b).map((n) => ({ n, url: e.urls.get(n) }));
+    entries.push({
+      id, slug,
+      url: `${BASE}/curso-gratuito-${slug}`,
+      provider: PROVIDER,
+      source: 'portalidea',
+      apostilas,
+    });
+  }
+
+  const novos = entries.filter((c) => !knownSet.has(c.id));
+  if (novos.length) {
+    log(`  Portal IDEA · buscando metadados de ${novos.length} curso(s) novo(s)`);
+    await pool(novos, CONCURRENCY, async (c) => {
+      try {
+        Object.assign(c, await fetchCourseMeta(c.slug));
+      } catch (err) {
+        warn(`portalidea meta ${c.slug}:`, err.message);
+        c.title = c.title || titleFromSlug(c.slug);
+        c.area = c.area || 'profissoes';
+      }
+    });
+  }
+
+  log(`  Portal IDEA · ${entries.length} cursos no catálogo (${novos.length} novos)`);
+  return entries;
+}
+
+// ============================================================
+//  HTML -> texto (para os cursos sem PDF oficial)
+// ============================================================
 
 const BLOCK = '\u0000';
 
-function htmlToPages(html = '') {
-  // Cada módulo tem uma ou mais "páginas" (pagina-0, pagina-1...).
+export function htmlToPages(html = '') {
   const chunks = html.split(/<div[^>]*class="[^"]*apostila__page[^"]*"[^>]*>/i).slice(1);
   const pages = [];
 
   for (let chunk of chunks) {
-    // A última página traz a paginação e o rodapé do site; corta fora.
     chunk = chunk.split(/<nav[^>]*class="[^"]*pagination/i)[0];
     chunk = chunk
       .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
@@ -63,13 +265,11 @@ function htmlToPages(html = '') {
       .replace(/<[^>]+>/g, '');
 
     const text = decodeEntities(chunk).replace(/\u00a0/g, ' ');
-    // O HTML quebra linhas no meio dos parágrafos; só BLOCK separa parágrafos.
     const flat = text.replace(/\s+/g, ' ');
     const paras = flat.split(BLOCK).map((p) => p.trim()).filter(Boolean);
     pages.push(tidyPage(paras));
   }
 
-  // Junta frases que a paginação do site cortou no meio (ex.: "pela" / "verdade").
   const out = [];
   for (const page of pages) {
     if (!page.length) continue;
@@ -90,20 +290,16 @@ function tidyPage(paras = []) {
   const out = [];
   for (let i = 0; i < paras.length; i++) {
     const p = cleanText(paras[i]);
-    if (/^\d+\.$/.test(p) && i + 1 < paras.length) {
-      out.push(`${p} ${cleanText(paras[++i])}`);
-      continue;
-    }
-    if (/^[•-]$/.test(p) && i + 1 < paras.length) {
-      out.push(`• ${cleanText(paras[++i])}`);
-      continue;
-    }
+    if (/^\d+\.$/.test(p) && i + 1 < paras.length) { out.push(`${p} ${cleanText(paras[++i])}`); continue; }
+    if (/^[•-]$/.test(p) && i + 1 < paras.length) { out.push(`• ${cleanText(paras[++i])}`); continue; }
     out.push(p);
   }
   return out;
 }
 
-// ---------- texto -> PDF ----------
+// ============================================================
+//  texto -> PDF
+// ============================================================
 
 const A4 = [595.28, 841.89];
 const MARGIN = 56;
@@ -112,7 +308,6 @@ const DARK = rgb(0.12, 0.13, 0.16);
 const GRAY = rgb(0.42, 0.45, 0.50);
 const ACCENT = rgb(0.42, 0.36, 0.90);
 
-/** Troca caracteres que a fonte padrão (WinAnsi) não conhece. */
 function sanitize(text = '') {
   return String(text)
     .normalize('NFC')
@@ -130,14 +325,11 @@ function wrap(text, font, size, maxWidth) {
   const words = String(text).split(/\s+/).filter(Boolean);
   const lines = [];
   let line = '';
-
   for (const word of words) {
     const test = line ? `${line} ${word}` : word;
     if (font.widthOfTextAtSize(test, size) <= maxWidth) { line = test; continue; }
     if (line) lines.push(line);
-
     if (font.widthOfTextAtSize(word, size) <= maxWidth) { line = word; continue; }
-    // Palavra maior que a linha: quebra no caractere.
     let chunk = '';
     for (const ch of word) {
       const t = chunk + ch;
@@ -150,7 +342,7 @@ function wrap(text, font, size, maxWidth) {
   return lines;
 }
 
-async function buildApostilaPdf({ title, number, paragraphs }) {
+export async function buildApostilaPdf({ title, number, paragraphs }) {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -159,11 +351,10 @@ async function buildApostilaPdf({ title, number, paragraphs }) {
   const apostila = `Apostila ${number}`;
 
   doc.setTitle(`${courseTitle} — ${apostila}`);
-  doc.setAuthor('Portal IDEA');
-  doc.setSubject('Curso online gratuito de escrita literária e criativa');
+  doc.setAuthor(PROVIDER);
+  doc.setSubject('Curso online gratuito');
   doc.setCreator('Kizuri Courses');
 
-  // Capa
   const cover = doc.addPage(A4);
   cover.drawText('PORTAL IDEA', { x: MARGIN, y: A4[1] - MARGIN - 8, size: 10, font: bold, color: ACCENT });
   cover.drawText('CURSO ONLINE GRATUITO', { x: MARGIN, y: A4[1] - MARGIN - 24, size: 8, font, color: GRAY });
@@ -174,37 +365,13 @@ async function buildApostilaPdf({ title, number, paragraphs }) {
     ty -= 36;
   }
   cover.drawText(apostila, { x: MARGIN, y: ty - 6, size: 16, font: bold, color: ACCENT });
-
   cover.drawLine({ start: { x: MARGIN, y: ty - 36 }, end: { x: MARGIN + 86, y: ty - 36 }, thickness: 3, color: ACCENT });
+  cover.drawText(`${BASE}/curso-gratuito-${normTitle(title)}`, { x: MARGIN, y: MARGIN + 18, size: 8, font, color: GRAY });
 
-  const intro = [
-    'Material oficial do curso, organizado em 4 apostilas.',
-    'Gêneros literários, personagens, enredo, estilo, planejamento, revisão e publicação.',
-    'Para quem quer começar a escrever um livro.',
-  ];
-  ty -= 80;
-  for (const line of intro) {
-    for (const wrapped of wrap(line, font, 11, CONTENT_W - 40)) {
-      cover.drawText(wrapped, { x: MARGIN, y: ty, size: 11, font, color: DARK });
-      ty -= 17;
-    }
-    ty -= 6;
-  }
-
-  cover.drawText(COURSE_URL, { x: MARGIN, y: MARGIN + 18, size: 8, font, color: GRAY });
-
-  // Conteúdo
   let page = doc.addPage(A4);
   let y = A4[1] - MARGIN - 38;
-
-  const newPage = () => {
-    page = doc.addPage(A4);
-    y = A4[1] - MARGIN - 38;
-  };
-
-  const ensure = (needed) => {
-    if (y - needed < MARGIN + 32) newPage();
-  };
+  const newPage = () => { page = doc.addPage(A4); y = A4[1] - MARGIN - 38; };
+  const ensure = (needed) => { if (y - needed < MARGIN + 32) newPage(); };
 
   for (const para of paragraphs) {
     const text = sanitize(para);
@@ -215,11 +382,8 @@ async function buildApostilaPdf({ title, number, paragraphs }) {
     const lineHeight = 16.5;
     const indent = isBullet ? 14 : 0;
     const lines = wrap(body, font, size, CONTENT_W - indent);
-
     ensure(lines.length * lineHeight + 8);
-    if (isBullet) {
-      page.drawText('•', { x: MARGIN, y, size, font: bold, color: ACCENT });
-    }
+    if (isBullet) page.drawText('•', { x: MARGIN, y, size, font: bold, color: ACCENT });
     for (const line of lines) {
       page.drawText(line, { x: MARGIN + indent, y, size, font, color: DARK });
       y -= lineHeight;
@@ -227,61 +391,51 @@ async function buildApostilaPdf({ title, number, paragraphs }) {
     y -= 8;
   }
 
-  // Cabeçalho e rodapé de todas as páginas de conteúdo.
   const pages = doc.getPages();
   for (let i = 1; i < pages.length; i++) {
     const p = pages[i];
-    p.drawText(sanitize(`${courseTitle} · ${apostila}`), {
-      x: MARGIN, y: A4[1] - MARGIN - 12, size: 8.5, font: bold, color: GRAY,
-    });
-    p.drawLine({
-      start: { x: MARGIN, y: A4[1] - MARGIN - 20 },
-      end: { x: A4[0] - MARGIN, y: A4[1] - MARGIN - 20 },
-      thickness: 0.6, color: rgb(0.85, 0.86, 0.90),
-    });
-    p.drawText('Portal IDEA · portalidea.com.br', {
-      x: MARGIN, y: MARGIN - 18, size: 8, font, color: GRAY,
-    });
-    p.drawText(`página ${i}`, {
-      x: A4[0] - MARGIN - font.widthOfTextAtSize(`página ${i}`, 8),
-      y: MARGIN - 18, size: 8, font, color: GRAY,
-    });
+    p.drawText(sanitize(`${title} · ${apostila}`), { x: MARGIN, y: A4[1] - MARGIN - 12, size: 8.5, font: bold, color: GRAY });
+    p.drawLine({ start: { x: MARGIN, y: A4[1] - MARGIN - 20 }, end: { x: A4[0] - MARGIN, y: A4[1] - MARGIN - 20 }, thickness: 0.6, color: rgb(0.85, 0.86, 0.90) });
+    p.drawText('Portal IDEA · portalidea.com.br', { x: MARGIN, y: MARGIN - 18, size: 8, font, color: GRAY });
+    p.drawText(`página ${i}`, { x: A4[0] - MARGIN - font.widthOfTextAtSize(`página ${i}`, 8), y: MARGIN - 18, size: 8, font, color: GRAY });
   }
 
   return Buffer.from(await doc.save());
 }
 
-// ---------- API da fonte ----------
+// ============================================================
+//  Apostilas de um curso (PDF real; senão gerado do HTML)
+// ============================================================
 
-/**
- * Baixa o material do curso e devolve as 4 apostilas em PDF.
- * O objeto `course` vem do catálogo; só o título é usado.
- */
 export async function coursePdfs(course = {}) {
-  const title = course.title || 'Escrita Literária e Criativa';
+  const title = course.title || 'Curso';
+  const nm = normTitle(title);
+  const list = Array.isArray(course.apostilas) && course.apostilas.length
+    ? course.apostilas
+    : [{ n: 1, url: '' }, { n: 2, url: '' }, { n: 3, url: '' }, { n: 4, url: '' }];
+
   const pdfs = [];
-
-  for (const n of APOSTILAS) {
+  for (const ap of list) {
+    const n = ap.n;
+    const real = await fetchRealPdf(`${BASE}/apostila-arquivo/${nm}-apostila${String(n).padStart(2, '0')}.pdf`);
+    if (real) {
+      pdfs.push({ name: `Apostila ${n} - ${title}`, buffer: real, real: true });
+      log(`    PDF oficial: Apostila ${n} (${(real.length / 1024).toFixed(0)} KB)`);
+      continue;
+    }
+    // Sem PDF oficial: monta a partir do texto da página.
+    if (!ap.url) { warn(`portalidea apostila ${n} de "${title}": sem url`); continue; }
     try {
-      const res = await fetch(apostilaUrl(n), {
-        headers: { 'User-Agent': UA, Accept: 'text/html' },
-      });
-      if (!res.ok) { warn(`portalidea apostila ${n}: http ${res.status}`); continue; }
-      const html = await res.text();
+      const html = await fetchText(ap.url);
       const paragraphs = htmlToPages(html);
-      if (!paragraphs.length) { warn(`portalidea apostila ${n}: sem texto`); continue; }
-
+      if (!paragraphs.length) { warn(`portalidea apostila ${n} de "${title}": sem texto`); continue; }
       const buffer = await buildApostilaPdf({ title, number: n, paragraphs });
-      if (!buffer.length || buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
-        warn(`portalidea apostila ${n}: PDF inválido`);
-        continue;
-      }
       pdfs.push({ name: `Apostila ${n} - ${title}`, buffer });
-      log(`    PDF: Apostila ${n} (${(buffer.length / 1024).toFixed(0)} KB, ${paragraphs.length} parágrafos)`);
+      log(`    PDF gerado: Apostila ${n} (${(buffer.length / 1024).toFixed(0)} KB, ${paragraphs.length} parágrafos)`);
     } catch (e) {
-      warn(`portalidea apostila ${n}:`, e.message);
+      warn(`portalidea apostila ${n} de "${title}":`, e.message);
     }
   }
 
-  return { pdfs, duration: '2h a 280h', description: DESCRIPTION };
+  return { pdfs, duration: course.duration, description: course.description };
 }

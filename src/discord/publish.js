@@ -15,11 +15,11 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveForumIds, areaByKey } from '../config.js';
+import { resolveForumIds, areaByKey, GUILD_ID } from '../config.js';
 import { coursePdfs, listEnrolled } from '../sources/evg.js';
 import { coursePdfs as gineadCoursePdfs, listCourses as listGineadCourses } from '../sources/ginead.js';
 import { coursePdfs as ideaCoursePdfs, listCourses as listIdeaCourses } from '../sources/portalidea.js';
-import { pending, get, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
+import { pending, get, all, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
 import { sleep } from '../util.js';
 import { log, warn } from '../logger.js';
 
@@ -159,6 +159,32 @@ class Sender {
   }
 }
 
+// ---------- limite de tópicos ativos ----------
+//
+// O Discord deixa no máximo 1000 tópicos ativos por servidor. Com um
+// catálogo grande isso estoura. Quando estamos perto do teto, os posts
+// mais antigos são arquivados (continuam acessíveis pelo /curso e pelo
+// "mostrar arquivados" do fórum) para abrir espaço.
+const ACTIVE_LIMIT = 950;
+
+async function ensureThreadRoom(client, target = 850) {
+  try {
+    const guild = client.guilds.cache.get(GUILD_ID) || await client.guilds.fetch(GUILD_ID);
+    const active = await guild.channels.fetchActiveThreads();
+    const threads = [...active.threads.values()];
+    if (threads.length < ACTIVE_LIMIT) return;
+    threads.sort((a, b) => (a.createdTimestamp || 0) - (b.createdTimestamp || 0));
+    const cut = Math.max(1, threads.length - target);
+    let n = 0;
+    for (const t of threads.slice(0, cut)) {
+      if (await t.setArchived(true, 'Liberar espaço (limite de tópicos ativos)').then(() => true).catch(() => false)) n++;
+    }
+    if (n) log(`  catálogo: ${n} tópico(s) antigo(s) arquivado(s) para abrir espaço`);
+  } catch (e) {
+    warn('não consegui liberar tópicos:', e.message);
+  }
+}
+
 // ---------- post ----------
 
 function postContent(course) {
@@ -232,7 +258,23 @@ export async function publishCourse(client, course) {
 
   const forum = await getForum(client, course.area);
   const name = course.title.replace(/[\n\r]/g, ' ').slice(0, 100) || 'Curso';
-  const thread = await forum.threads.create({ name, message: { content: postContent(course) } });
+
+  let thread = null;
+  for (let attempt = 0; attempt < 3 && !thread; attempt++) {
+    try {
+      thread = await forum.threads.create({ name, message: { content: postContent(course) } });
+    } catch (e) {
+      const msg = String(e.message || '');
+      if (attempt < 2 && /thread|limit|máximo|maximum|archive/i.test(msg)) {
+        warn('  criação do post falhou (limite de tópicos?), liberando espaço…');
+        await ensureThreadRoom(client, 800);
+        await sleep(5000);
+        continue;
+      }
+      throw e;
+    }
+  }
+  if (!thread) throw new Error('não consegui criar o post (limite de tópicos ativos)');
 
   const sender = new Sender(thread);
   try {
@@ -254,10 +296,11 @@ export async function publishCourse(client, course) {
 // ---------- catálogo + fila ----------
 
 export async function refreshCatalog() {
+  const knownIdea = new Set(all().filter((c) => (c.source || 'evg') === 'portalidea').map((c) => c.id));
   const [evg, ginead, idea] = await Promise.all([
     listEnrolled().catch((e) => { warn('catálogo EVG:', e.message); return []; }),
     listGineadCourses().catch((e) => { warn('catálogo GINEAD:', e.message); return []; }),
-    listIdeaCourses().catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
+    listIdeaCourses({ known: knownIdea }).catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
   ]);
   const added = upsertCourses([...evg, ...ginead, ...idea]);
   // Só remove o que sumiu quando a fonte respondeu de verdade.
@@ -308,6 +351,7 @@ export async function publishPending(client, { limit = Infinity, watch = false, 
   if (running) return { published: 0, remaining: pending().length, busy: true };
   running = true;
   const needle = String(match || '').toLowerCase();
+  await ensureThreadRoom(client);
   try {
     let done = 0;
     for (;;) {
