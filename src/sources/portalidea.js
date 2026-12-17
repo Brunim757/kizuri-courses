@@ -16,7 +16,7 @@
 //  A área é a categoria do site traduzida para as áreas do server.
 // ============================================================
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { cleanText, decodeEntities } from '../util.js';
+import { cleanText, decodeEntities, slugify } from '../util.js';
 import { log, warn } from '../logger.js';
 
 const BASE = 'https://portalidea.com.br';
@@ -93,6 +93,9 @@ const CATEGORY_AREA = {
   'industria-e-tecnologia': 'eletrica',
   'informatica': 'informatica',
   'iniciacao-profissional': 'profissoes',
+  'recursos-humanos': 'administracao',
+  'conhecimentos-gerais': 'educacao',
+  'fonoaudiologia': 'saude',
   'jornalismo': 'comunicacao',
   'logistica': 'compras',
   'marketing': 'comunicacao',
@@ -122,8 +125,9 @@ const CATEGORY_AREA = {
   'veterinaria': 'saude',
 };
 
-const areaForCategory = (slug = '') => {
-  const base = String(slug).replace(/^categoria-/, '').replace(/-\d+$/, '');
+const areaForCategory = (nameOrSlug = '') => {
+  // aceita tanto "categoria-saude-2" (slug) quanto "Assistência Social" (nome)
+  const base = slugify(String(nameOrSlug).replace(/^categoria-/, '').replace(/-\d+$/, ''));
   return CATEGORY_AREA[base] || 'profissoes';
 };
 
@@ -245,20 +249,76 @@ export async function fetchCourseMeta(slug) {
 }
 
 /**
- * Lista o catálogo inteiro. `known` (Set de ids) evita re-buscar a
- * página dos cursos que já estão no catálogo — o metadado deles já
- * foi salvo e não muda.
+ * Catálogo pela busca paginada do site (`/listacursos-a-N`).
+ *
+ * A busca traz 20 cursos por página com título, carga horária e
+ * categoria — e o termo "a" alcança o catálogo inteiro (~146 páginas).
+ * É muito mais barato que abrir as ~2.900 páginas de curso (o site
+ * corta em ~500 requisições por minuto).
  */
-export async function listCourses({ known } = {}) {
-  const knownSet = known instanceof Set ? known : new Set(known || []);
-  const sitemap = await loadSitemap();
+export async function loadListing() {
+  const first = await fetchText(`${BASE}/listacursos-a-1`);
+  const last = Math.max(
+    ...[...first.matchAll(/listacursos-a-(\d+)/g)].map((m) => Number(m[1])),
+    1,
+  );
 
+  const pages = [{ n: 1, html: first }];
+  const rest = Array.from({ length: last - 1 }, (_, i) => i + 2);
+  await pool(rest, CONCURRENCY, async (n) => {
+    try {
+      pages.push({ n, html: await fetchText(`${BASE}/listacursos-a-${n}`) });
+    } catch (e) {
+      warn(`portalidea listagem página ${n}:`, e.message);
+    }
+  });
+
+  const courses = new Map();
+  for (const { html } of pages) {
+    for (const m of html.matchAll(/<a[^>]+class="cardCurso[^"]*"[^>]*href="([^"]+)"([\s\S]*?)<\/a>/g)) {
+      const slug = (m[1].match(/curso-gratuito-([a-z0-9-]+)/) || [])[1];
+      if (!slug) continue;
+      const body = m[2];
+      const title = decodeEntities((body.match(/cardCurso__body__title"[^>]*>([\s\S]*?)<\/h3>/) || [])[1] || '')
+        .replace(/<[^>]+>/g, '').trim();
+      const catName = decodeEntities((body.match(/cardCurso__body__category"[^>]*>([\s\S]*?)<\/div>/) || [])[1] || '')
+        .replace(/<[^>]+>/g, '').trim();
+      const horas = (body.match(/(\d+)\s*Horas?\s*a\s*(\d+)\s*Horas?/i) || []);
+      if (courses.has(slug)) continue;
+      courses.set(slug, {
+        slug,
+        title: cleanText(title) || titleFromSlug(slug),
+        duration: horas.length ? `${horas[1]}h a ${horas[2]}h` : '',
+        area: areaForCategory(catName),
+      });
+    }
+  }
+  return courses;
+}
+
+/**
+ * Lista o catálogo inteiro: busca paginada (título/área/carga) +
+ * sitemap de apostilas (quais apostilas cada curso tem). A descrição
+ * fica para a hora de publicar — é 1 requisição por curso, diluída.
+ */
+export async function listCourses() {
+  const [listing, sitemap] = await Promise.all([loadListing(), loadSitemap()]);
+
+  const slugs = new Set([...listing.keys(), ...sitemap.keys()]);
   const entries = [];
-  for (const [slug, e] of sitemap) {
-    const id = `portalidea-${slug}`;
-    const apostilas = [...e.seqs].sort((a, b) => a - b).map((n) => ({ n, url: e.urls.get(n) }));
+  for (const slug of slugs) {
+    const meta = listing.get(slug) || {};
+    const e = sitemap.get(slug);
+    const apostilas = e
+      ? [...e.seqs].sort((a, b) => a - b).map((n) => ({ n, url: e.urls.get(n) }))
+      : [{ n: 1, url: '' }];
     entries.push({
-      id, slug,
+      id: `portalidea-${slug}`,
+      slug,
+      title: meta.title || titleFromSlug(slug),
+      area: meta.area || 'profissoes',
+      duration: meta.duration || '',
+      description: '',
       url: `${BASE}/curso-gratuito-${slug}`,
       provider: PROVIDER,
       source: 'portalidea',
@@ -266,21 +326,7 @@ export async function listCourses({ known } = {}) {
     });
   }
 
-  const novos = entries.filter((c) => !knownSet.has(c.id));
-  if (novos.length) {
-    log(`  Portal IDEA · buscando metadados de ${novos.length} curso(s) novo(s)`);
-    await pool(novos, CONCURRENCY, async (c) => {
-      try {
-        Object.assign(c, await fetchCourseMeta(c.slug));
-      } catch (err) {
-        warn(`portalidea meta ${c.slug}:`, err.message);
-        c.title = c.title || titleFromSlug(c.slug);
-        c.area = c.area || 'profissoes';
-      }
-    });
-  }
-
-  log(`  Portal IDEA · ${entries.length} cursos no catálogo (${novos.length} novos)`);
+  log(`  Portal IDEA · ${entries.length} cursos (${listing.size} na busca, ${sitemap.size} com apostila)`);
   return entries;
 }
 
@@ -455,9 +501,17 @@ export async function coursePdfs(course = {}) {
     : [{ n: 1, url: '' }, { n: 2, url: '' }, { n: 3, url: '' }, { n: 4, url: '' }];
 
   const pdfs = [];
+  const errors = [];   // falhas que podem ser passageiras (403/429/5xx)
   for (const ap of list) {
     const n = ap.n;
-    const real = await fetchRealPdf(`${BASE}/apostila-arquivo/${nm}-apostila${String(n).padStart(2, '0')}.pdf`);
+    let real = null;
+    try {
+      real = await fetchRealPdf(`${BASE}/apostila-arquivo/${nm}-apostila${String(n).padStart(2, '0')}.pdf`);
+    } catch (e) {
+      errors.push(e);
+      warn(`portalidea pdf ${n} de "${title}": ${e.message}`);
+      continue;
+    }
     if (real) {
       pdfs.push({ name: `Apostila ${n} - ${title}`, buffer: real, real: true });
       log(`    PDF oficial: Apostila ${n} (${(real.length / 1024).toFixed(0)} KB)`);
@@ -473,9 +527,30 @@ export async function coursePdfs(course = {}) {
       pdfs.push({ name: `Apostila ${n} - ${title}`, buffer });
       log(`    PDF gerado: Apostila ${n} (${(buffer.length / 1024).toFixed(0)} KB, ${paragraphs.length} parágrafos)`);
     } catch (e) {
+      errors.push(e);
       warn(`portalidea apostila ${n} de "${title}":`, e.message);
     }
   }
 
+  // Nada saiu e houve bloqueio de rede: não é "curso sem PDF", é para
+  // tentar de novo — senão o curso seria marcado como pulado à toa.
+  if (!pdfs.length && errors.length) {
+    const e = new Error(`fonte indisponível (${errors[0].message}) — tento de novo depois`);
+    e.code = 'TRANSIENT';
+    throw e;
+  }
+
   return { pdfs, duration: course.duration, description: course.description };
+}
+
+/** Descrição/carga do curso (1 requisição, só na hora de publicar). */
+export async function courseDetails(course = {}) {
+  if (course.description) return null;
+  try {
+    const meta = await fetchCourseMeta(course.slug);
+    return { description: meta.description || '', duration: meta.duration || '' };
+  } catch (e) {
+    warn(`portalidea meta ${course.slug}:`, e.message);
+    return null;
+  }
 }

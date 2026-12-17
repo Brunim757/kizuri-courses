@@ -18,7 +18,7 @@ import path from 'node:path';
 import { resolveForumIds, areaByKey, GUILD_ID } from '../config.js';
 import { coursePdfs, listEnrolled } from '../sources/evg.js';
 import { coursePdfs as gineadCoursePdfs, listCourses as listGineadCourses } from '../sources/ginead.js';
-import { coursePdfs as ideaCoursePdfs, listCourses as listIdeaCourses } from '../sources/portalidea.js';
+import { coursePdfs as ideaCoursePdfs, listCourses as listIdeaCourses, courseDetails as ideaCourseDetails } from '../sources/portalidea.js';
 import { pending, get, all, byArea, markPublished, markTried, markSkipped, upsertCourses, pruneMissing } from '../db.js';
 import { sleep } from '../util.js';
 import { log, warn } from '../logger.js';
@@ -211,9 +211,10 @@ export async function publishCourse(client, course) {
       upsertCourses([{ id: course.id, duration: course.duration, description: course.description }]);
     }
   } else if (course.source === 'portalidea') {
-    // O material público vem em HTML; a própria fonte monta o PDF.
-    const r = await ideaCoursePdfs(course);
+    // PDF oficial quando existe; senão a fonte monta a partir do HTML.
+    const [r, extra] = await Promise.all([ideaCoursePdfs(course), ideaCourseDetails(course).catch(() => null)]);
     pdfs = r.pdfs;
+    if (extra) { r.duration = r.duration || extra.duration; r.description = r.description || extra.description; }
     if (r.duration || r.description) {
       course.duration = course.duration || r.duration;
       course.description = course.description || r.description;
@@ -296,11 +297,10 @@ export async function publishCourse(client, course) {
 // ---------- catálogo + fila ----------
 
 export async function refreshCatalog() {
-  const knownIdea = new Set(all().filter((c) => (c.source || 'evg') === 'portalidea').map((c) => c.id));
   const [evg, ginead, idea] = await Promise.all([
     listEnrolled().catch((e) => { warn('catálogo EVG:', e.message); return []; }),
     listGineadCourses().catch((e) => { warn('catálogo GINEAD:', e.message); return []; }),
-    listIdeaCourses({ known: knownIdea }).catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
+    listIdeaCourses().catch((e) => { warn('catálogo Portal IDEA:', e.message); return []; }),
   ]);
   const added = upsertCourses([...evg, ...ginead, ...idea]);
   // Só remove o que sumiu quando a fonte respondeu de verdade.
@@ -356,7 +356,7 @@ export async function publishPending(client, { limit = Infinity, watch = false, 
     let done = 0;
     for (;;) {
       const list = pending()
-        .filter((c) => (c.tries || 0) < 3)
+        .filter((c) => (c.tries || 0) < 8)
         .filter((c) => !source || (c.source || 'evg') === source)
         .filter((c) => !needle || (c.title || '').toLowerCase().includes(needle));
       if (!list.length) break;
@@ -386,6 +386,8 @@ export async function publishPending(client, { limit = Infinity, watch = false, 
           }
         }
         await sleep(1500);
+        // A cada 25 posts, confere o teto de tópicos ativos do servidor.
+        if (done && done % 25 === 0) await ensureThreadRoom(client);
       }
       if (!ok) break;          // nada avançou — evita loop infinito
       if (!watch) break;
