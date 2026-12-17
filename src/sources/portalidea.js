@@ -29,10 +29,37 @@ const HEADERS = {
   Referer: `${BASE}/`,
 };
 const PROVIDER = 'Portal IDEA';
-const CONCURRENCY = 5;
+const CONCURRENCY = 8;
 const MAX_PDF_MB = 120;
 const RETRIABLE = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- limite de requisições ----
+//
+// O site libera ~500 requisições por minuto por IP; acima disso responde
+// 403 para tudo (e volta ao normal em ~30s). Aqui as requisições passam
+// por um portão: no máximo 6 por segundo (360/min) e, se um 403 aparecer
+// mesmo assim, todas as tarefas esperam antes de continuar.
+const RATE_PER_SEC = 6;
+const BLOCK_MS = 45000;
+let nextSlot = 0;
+let blockedUntil = 0;
+
+async function gate() {
+  for (;;) {
+    const now = Date.now();
+    if (now < blockedUntil) { await sleep(Math.min(2000, blockedUntil - now)); continue; }
+    const slot = Math.max(now, nextSlot);
+    nextSlot = slot + Math.ceil(1000 / RATE_PER_SEC);
+    if (slot > now) await sleep(slot - now);
+    return;
+  }
+}
+
+function blockFor(ms) {
+  const until = Date.now() + ms;
+  if (until > blockedUntil) blockedUntil = until;
+}
 
 // Categorias do site (57 bases) -> áreas do servidor (26).
 const CATEGORY_AREA = {
@@ -131,20 +158,26 @@ async function fetchText(url, tries = 5) {
   return res.text();
 }
 
-/** GET com backoff em 403/429/5xx (o site bloqueia rajadas). */
-async function fetchRetry(url, accept = 'text/html', tries = 5) {
+/** GET com portão de taxa e pausa global em 403/429/5xx. */
+async function fetchRetry(url, accept = 'text/html', tries = 6) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
+      await gate();
       const res = await fetch(url, { headers: { ...HEADERS, Accept: accept } });
       if (res.ok) return res;
       last = Object.assign(new Error(`http ${res.status}`), { status: res.status });
       if (!RETRIABLE.has(res.status)) throw last;
+      if (res.status === 403 || res.status === 429) {
+        // Cota estourada: para todo mundo por um tempo em vez de insistir.
+        blockFor(BLOCK_MS);
+        warn(`portalidea: limite de requisições (${res.status}), pausando ${BLOCK_MS / 1000}s`);
+      }
     } catch (e) {
       if (e.status && !RETRIABLE.has(e.status)) throw e;
       last = e;
     }
-    await sleep(500 * 2 ** i + Math.random() * 500);
+    await sleep(400 * 2 ** i + Math.random() * 400);
   }
   throw last;
 }
