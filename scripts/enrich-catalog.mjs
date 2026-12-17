@@ -18,7 +18,7 @@ const limit = Number((args.find((a) => a.startsWith('--limite=')) || '').split('
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const todo = all().filter((c) => c.source === 'portalidea' && (!c.description || !c.duration));
+const todo = all().filter((c) => c.source === 'portalidea' && !c.metaTried && !(c.description && c.duration));
 log(`Portal IDEA: ${todo.length} curso(s) sem descrição/carga`);
 
 let done = 0;
@@ -27,20 +27,25 @@ for (const c of todo) {
   if (done >= limit) break;
   try {
     const meta = await fetchCourseMeta(c.slug);
-    if (meta.description || meta.duration) {
-      upsertCourses([{
-        id: c.id,
-        description: meta.description || c.description || '',
-        duration: meta.duration || c.duration || '',
-      }]);
-    }
+    upsertCourses([{
+      id: c.id,
+      description: meta.description || c.description || '',
+      duration: meta.duration || c.duration || '',
+      metaTried: true,
+    }]);
     fails = 0;
   } catch (e) {
-    fails++;
-    warn(`  ${c.slug}: ${e.message}`);
-    if (fails >= 20) {
-      warn('muitas falhas seguidas — pare e rode de novo mais tarde');
-      break;
+    if (e.status === 404 || e.status === 410) {
+      // Slug do sitemap sem página de curso: não insiste.
+      upsertCourses([{ id: c.id, metaTried: true }]);
+      fails = 0;
+    } else {
+      fails++;
+      warn(`  ${c.slug}: ${e.message}`);
+      if (fails >= 20) {
+        warn('muitas falhas seguidas — pare e rode de novo mais tarde');
+        break;
+      }
     }
   }
   if (++done % 50 === 0) {

@@ -36,7 +36,7 @@ function touch() {
 }
 
 // Campos de metadado (atualizáveis) — os de status abaixo nunca são sobrescritos.
-const META = ['oferta', 'curso', 'title', 'area', 'tematica', 'duration', 'description', 'slug', 'url', 'provider', 'source', 'categoria', 'apostilas', 'pdfOk'];
+const META = ['oferta', 'curso', 'title', 'area', 'tematica', 'duration', 'description', 'slug', 'url', 'provider', 'source', 'categoria', 'apostilas', 'pdfOk', 'metaTried'];
 
 export function upsertCourses(list = []) {
   let added = 0;
