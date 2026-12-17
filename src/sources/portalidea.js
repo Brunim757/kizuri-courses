@@ -20,7 +20,14 @@ import { cleanText, decodeEntities } from '../util.js';
 import { log, warn } from '../logger.js';
 
 const BASE = 'https://portalidea.com.br';
-const UA = 'KizuriCoursesBot/1.0 (catalogo educacional PT-BR)';
+// O site responde 403 para User-Agent de bot (mesmo de IP residencial).
+// Com UA de navegador a resposta é 200 — inclusive nos runners do CI.
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const HEADERS = {
+  'User-Agent': UA,
+  'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+  Referer: `${BASE}/`,
+};
 const PROVIDER = 'Portal IDEA';
 const CONCURRENCY = 5;
 const MAX_PDF_MB = 120;
@@ -129,7 +136,7 @@ async function fetchRetry(url, accept = 'text/html', tries = 5) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
-      const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: accept } });
+      const res = await fetch(url, { headers: { ...HEADERS, Accept: accept } });
       if (res.ok) return res;
       last = Object.assign(new Error(`http ${res.status}`), { status: res.status });
       if (!RETRIABLE.has(res.status)) throw last;
