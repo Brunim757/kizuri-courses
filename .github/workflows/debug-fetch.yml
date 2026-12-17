@@ -1,0 +1,26 @@
+name: debug-fetch
+
+on:
+  workflow_dispatch:
+
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Testar acesso ao Portal IDEA
+        run: |
+          test_url() {
+            local u="$1"
+            echo "=== $u"
+            curl -sS -o /tmp/b -D /tmp/h -w "status=%{http_code} size=%{size_download} type=%{content_type}\n" \
+              -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36" \
+              -H "Accept-Language: pt-BR,pt;q=0.9" \
+              -H "Referer: https://portalidea.com.br/" \
+              "$u" || true
+            echo "--- headers ---"; grep -iE "^(server|cf-ray|cf-mitigated|x-|content-type|location):" /tmp/h | head -15 || true
+            echo "--- body (500) ---"; head -c 500 /tmp/b; echo
+          }
+          test_url "https://portalidea.com.br/curso-gratuito-informatica-basica"
+          test_url "https://portalidea.com.br/apostila-arquivo/informtica-bsica-apostila01.pdf"
+          test_url "https://portalidea.com.br/sitemap-apostilas.xml"
+          test_url "https://portalidea.com.br/"
